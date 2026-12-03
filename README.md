@@ -35,7 +35,7 @@ Its homepage is http://dbreeze.tiesky.com or https://github.com/hhblaze/DBreeze
 - <a href = 'https://github.com/hhblaze/DBreeze/releases'  target='_blank'>Assemblies location</a> 
 - <a href='https://github.com/hhblaze/DBreeze/raw/master/Documentation/_DBreeze.Documentation.actual.pdf' target="_blank">Documentation (PDF, actual)</a>
 - <a href='https://docs.google.com/document/pub?id=1IFkXoX3Tc2zHNAQN9EmGSXZGbQabMrWmpmVxFsLxLsw' target="_blank">Documentation (HTML, actual)</a>
-- <a href = 'https://github.com/hhblaze/DBreeze/blob/master/Documentation/LLM/DBreeze_skill.md'  target='_blank'>LLM Agents Documentation (markdown, actual)</a> 
+- <a href = 'https://github.com/hhblaze/DBreeze/blob/master/Documentation/LLM/DBreeze_skill.md'  target='_blank'>DBreeze_skill.md (LLM Agents Documentation, markdown, actual)</a> 
 - <a href='https://github.com/hhblaze/DBreeze/blob/master/Documentation/Audit/DBreeze_vs_SQLite.html' target="_blank">Benchmark DBreeze vs SQLite (HTML, actual)</a>
 - <a href='https://docs.google.com/document/pub?id=1r1l940w4Z5p_6ntEkMTkjCWwbOQtJNr40Pq8wqI6g4o' target="_blank">Release notes</a>
 - <a href='https://docs.google.com/document/pub?id=188hY76go8bB2tSyQYoN0NMIJbMEuCOxYXNKZs_sEcpo' target="_blank">DBreeze tuning advices</a>
