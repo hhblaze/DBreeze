@@ -28,6 +28,8 @@ dotnet .\DBreeze.Storage.Contracts\bin\Release\Net6\net6.0\DBreeze.Storage.Contr
 
 Suite проверяет baseline architecture, commit/rollback, overlapping updates после auto-flush, crash recovery, truncated journal, safe restore, recreate/reopen, backup/restore и 2/8 readers + writer с barrier и timeout.
 
+`--resources` запускает отдельные проверки кэша, владения буферами, пакетного удаления и закрытия префиксного итератора. Соберите библиотеку с `-p:DBreezeDurabilityTestHooks=true`, чтобы проверить чередование чтения и записи и откат при сбое записи.
+
 Portable следует собирать full MSBuild, потому что `dotnet build` не поставляет `Microsoft.Portable.CSharp.targets`:
 
 ```powershell

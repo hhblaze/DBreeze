@@ -1,4 +1,4 @@
-# DBreeze for LLM Agents (v1.139.2026.0817)
+# DBreeze for LLM Agents (v1.142.2026.1016)
 
 Standalone, high-density usage reference. The API snapshot contains **79 public `Transaction` methods** (71 core/text methods plus 8 vector methods) and **6 public `Scheme` methods**.
 
@@ -1318,7 +1318,10 @@ foreach (var item in engine.Resources.SelectStartsWith<string>("AppConfig_")) { 
 engine.Resources.Remove("AppConfig_Theme");
 ```
 
-Use Resources for small shared state/configuration, not as a substitute for high-volume transactional tables.
+- Use Resources for small shared state and configuration.
+- Resources copies value buffers passed to `Insert` and returned by reads. You can modify a `byte[]` after insertion or after receiving it from a read.
+- `SelectStartsWith` streams matching resources. Finish enumeration before closing the engine. A pending iteration throws `ObjectDisposedException` on its next `MoveNext()` after closure. Values already returned remain usable. Concurrent writes can affect a running enumeration.
+- `Remove(IList<string>)` prepares all keys before deleting and commits the batch together.
 
 ## 12. High-Load Checklist
 

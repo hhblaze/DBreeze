@@ -43,9 +43,6 @@ namespace DBreeze
         private static readonly byte[] NullSentinel = new byte[0];
         private static readonly byte[] MissingSentinel = new byte[0];
 
-        private readonly object _activeSnapshotsChanged = new object();
-        private int _activeSnapshots;
-
         // Cache hits remain lock-free. Only committed storage access participates in this lock.
         private readonly ReaderWriterLockSlim _storageLock =
             new ReaderWriterLockSlim(LockRecursionPolicy.NoRecursion);
@@ -79,12 +76,7 @@ namespace DBreeze
             _storageLock.EnterWriteLock();
             try
             {
-                lock (_activeSnapshotsChanged)
-                {
-                    while (_activeSnapshots != 0)
-                        Monitor.Wait(_activeSnapshotsChanged);
-                }
-
+                _cache.Clear();
                 ClearCommittedReadRoots();
                 LTrie.Dispose();
             }
@@ -114,6 +106,7 @@ namespace DBreeze
         }
 
         /// <summary>Inserts a resource.</summary>
+        /// <remarks>Copies supplied value buffers.</remarks>
         public void Insert<TValue>(string resourceName, TValue resourceObject, Settings resourceSettings = null)
         {
             if (String.IsNullOrEmpty(resourceName))
@@ -121,7 +114,7 @@ namespace DBreeze
 
             ThrowIfDisposed();
             resourceSettings ??= _defaultSetting;
-            byte[] value = DataTypesConvertor.ConvertValue(resourceObject);
+            byte[] value = CopyResourceBytes(DataTypesConvertor.ConvertValue(resourceObject));
 
             try
             {
@@ -199,6 +192,7 @@ namespace DBreeze
         }
 
         /// <summary>Batch insert of resources converted through DataTypesConvertor.</summary>
+        /// <remarks>Copies supplied value buffers.</remarks>
         public void Insert<TValue>(IDictionary<string, TValue> resources, Settings resourceSettings = null)
         {
             if (resources == null || resources.Count == 0)
@@ -214,13 +208,14 @@ namespace DBreeze
 
                 items[count++] = new ResourceItem(
                     resource.Key,
-                    DataTypesConvertor.ConvertValue(resource.Value));
+                    CopyResourceBytes(DataTypesConvertor.ConvertValue(resource.Value)));
             }
 
             InsertBatch(items, count, resourceSettings ?? _defaultSetting);
         }
 
         /// <summary>Batch insert of byte-array resources.</summary>
+        /// <remarks>Copies supplied value buffers.</remarks>
         public void Insert(IDictionary<string, byte[]> resources, Settings resourceSettings = null)
         {
             if (resources == null || resources.Count == 0)
@@ -232,7 +227,7 @@ namespace DBreeze
             foreach (KeyValuePair<string, byte[]> resource in resources)
             {
                 if (!String.IsNullOrEmpty(resource.Key))
-                    items[count++] = new ResourceItem(resource.Key, resource.Value);
+                    items[count++] = new ResourceItem(resource.Key, CopyResourceBytes(resource.Value));
             }
 
             InsertBatch(items, count, resourceSettings ?? _defaultSetting);
@@ -345,26 +340,40 @@ namespace DBreeze
             ThrowIfDisposed();
             try
             {
+                // Caller-supplied enumerators and key preparation must finish before changing the trie.
+                var items = new List<ResourceItem>(resourcesNames.Count);
+                foreach (string resourceName in resourcesNames)
+                {
+                    if (!String.IsNullOrEmpty(resourceName))
+                        items.Add(new ResourceItem(resourceName, null) { DiskKey = CreateDiskKey(resourceName) });
+                }
+
+                if (items.Count == 0)
+                    return;
+
                 _storageLock.EnterWriteLock();
                 try
                 {
                     ThrowIfDisposed();
                     BeginMutation();
-                    bool hasKeys = false;
-
-                    foreach (string resourceName in resourcesNames)
+                    try
                     {
-                        if (String.IsNullOrEmpty(resourceName))
-                            continue;
-
-                        _cache.TryRemove(resourceName, out _);
-                        byte[] diskKey = CreateDiskKey(resourceName);
-                        LTrie.Remove(ref diskKey);
-                        hasKeys = true;
+                        foreach (ResourceItem item in items)
+                        {
+                            byte[] diskKey = item.DiskKey;
+                            LTrie.Remove(ref diskKey);
+                        }
+                    }
+                    catch
+                    {
+                        // LTrie.Remove rolls back staged changes on failure.
+                        ClearCommittedReadRoots();
+                        throw;
                     }
 
-                    if (hasKeys)
-                        CommitStorageMutation();
+                    CommitStorageMutation();
+                    foreach (ResourceItem item in items)
+                        _cache.TryRemove(item.Name, out _);
                 }
                 finally
                 {
@@ -413,7 +422,8 @@ namespace DBreeze
             }
         }
 
-        /// <summary>Returns resources with the supplied prefix.</summary>
+        /// <summary>Streams resources with the supplied prefix in the requested order.</summary>
+        /// <remarks>Returns independent value buffers. Advancing after disposal throws <see cref="ObjectDisposedException"/>.</remarks>
         public IEnumerable<KeyValuePair<string, TValue>> SelectStartsWith<TValue>(
             string resourceNameStartsWith,
             Settings resourceSettings = null)
@@ -424,72 +434,65 @@ namespace DBreeze
             ThrowIfDisposed();
             resourceSettings ??= _defaultSetting;
 
-            IEnumerable<LTrieRow> snapshot;
-            long snapshotVersion;
             byte[] diskPrefix = CreateDiskKey(resourceNameStartsWith);
-            bool snapshotIsActive = false;
-
-            _storageLock.EnterReadLock();
+            IEnumerator<LTrieRow> rows = null;
+            long snapshotVersion = 0;
             try
             {
-                ThrowIfDisposed();
-                BeginSnapshot();
-                snapshotIsActive = true;
-                snapshotVersion = Volatile.Read(ref _mutationVersion);
-                snapshot = resourceSettings.SortingAscending
-                    ? LTrie.IterateForwardStartsWith(diskPrefix, true, false)
-                    : LTrie.IterateBackwardStartsWith(diskPrefix, true, false);
-            }
-            catch
-            {
-                if (snapshotIsActive)
+                while (true)
                 {
-                    EndSnapshot();
-                    snapshotIsActive = false;
-                }
-                throw;
-            }
-            finally
-            {
-                _storageLock.ExitReadLock();
-            }
-
-            try
-            {
-                foreach (LTrieRow row in snapshot)
-                {
-                    byte[] diskValue = row.GetFullValue(false);
-                    string resourceName = Encoding.UTF8.GetString(row.Key, 1, row.Key.Length - 1);
-                    byte[] selectedValue = diskValue;
-
-                    long beforeCacheRead = Volatile.Read(ref _mutationVersion);
-                    if (beforeCacheRead == snapshotVersion &&
-                        _cache.TryGetValue(resourceName, out CacheEntry cached) &&
-                        Volatile.Read(ref _mutationVersion) == snapshotVersion)
+                    string resourceName;
+                    byte[] value;
+                    _storageLock.EnterReadLock();
+                    try
                     {
-                        selectedValue = cached.IsMissing ? null : cached.GetValue();
+                        ThrowIfDisposed();
+                        if (rows == null)
+                        {
+                            snapshotVersion = _mutationVersion;
+                            rows = (resourceSettings.SortingAscending
+                                ? LTrie.IterateForwardStartsWith(diskPrefix, true, false)
+                                : LTrie.IterateBackwardStartsWith(diskPrefix, true, false)).GetEnumerator();
+                        }
+
+                        if (!rows.MoveNext())
+                            yield break;
+
+                        LTrieRow row = rows.Current;
+                        resourceName = Encoding.UTF8.GetString(row.Key, 1, row.Key.Length - 1);
+                        bool currentVersion = _mutationVersion == snapshotVersion;
+                        if (currentVersion && _cache.TryGetValue(resourceName, out CacheEntry cached))
+                        {
+                            value = cached.IsMissing ? null : cached.GetValue();
+                        }
+                        else
+                        {
+                            value = row.GetFullValue(false);
+                            if (currentVersion && resourceSettings.HoldInMemory)
+                            {
+#if DBREEZE_DURABILITY_TEST_HOOKS
+                                DurabilityTestHooks.Hit("resources.prefix.before-cache-add");
+#endif
+                                _cache.TryAdd(resourceName, CacheEntry.Persisted(value));
+                            }
+                        }
                     }
-                    else if (resourceSettings.HoldInMemory &&
-                             Volatile.Read(ref _mutationVersion) == snapshotVersion)
+                    finally
                     {
-                        _cache.TryAdd(resourceName, CacheEntry.Persisted(diskValue));
+                        _storageLock.ExitReadLock();
                     }
 
-                    yield return new KeyValuePair<string, TValue>(
-                        resourceName,
-                        selectedValue == null
-                            ? default
-                            : DataTypesConvertor.ConvertBack<TValue>(selectedValue));
+                    yield return new KeyValuePair<string, TValue>(resourceName, ConvertResourceValue<TValue>(value));
                 }
             }
             finally
             {
-                if (snapshotIsActive)
-                    EndSnapshot();
+                rows?.Dispose();
             }
         }
 
         /// <summary>Gets a batch of resources.</summary>
+        /// <remarks>Returns independent value buffers.</remarks>
         public IDictionary<string, TValue> Select<TValue>(
             IList<string> resourcesNames,
             Settings resourceSettings = null)
@@ -567,6 +570,7 @@ namespace DBreeze
         }
 
         /// <summary>Gets one resource from memory or committed storage.</summary>
+        /// <remarks>Returns independent value buffers.</remarks>
         public TValue Select<TValue>(string resourceName, Settings resourceSettings = null)
         {
             if (String.IsNullOrEmpty(resourceName))
@@ -669,7 +673,17 @@ namespace DBreeze
         private static TValue ConvertCacheValue<TValue>(CacheEntry entry)
         {
             byte[] value = entry.IsMissing ? null : entry.GetValue();
-            return value == null ? default : DataTypesConvertor.ConvertBack<TValue>(value);
+            return ConvertResourceValue<TValue>(value);
+        }
+
+        private static TValue ConvertResourceValue<TValue>(byte[] value)
+        {
+            return value == null ? default : DataTypesConvertor.ConvertBack<TValue>(CopyResourceBytes(value));
+        }
+
+        private static byte[] CopyResourceBytes(byte[] value)
+        {
+            return value == null || value.Length == 0 ? value : value.CloneArray();
         }
 
         private static byte[] CreateDiskKey(string resourceName)
@@ -737,22 +751,7 @@ namespace DBreeze
 
         private void BeginMutation()
         {
-            Interlocked.Increment(ref _mutationVersion);
-        }
-
-        private void BeginSnapshot()
-        {
-            lock (_activeSnapshotsChanged)
-                checked { _activeSnapshots++; }
-        }
-
-        private void EndSnapshot()
-        {
-            lock (_activeSnapshotsChanged)
-            {
-                if (--_activeSnapshots == 0)
-                    Monitor.PulseAll(_activeSnapshotsChanged);
-            }
+            unchecked { _mutationVersion++; }
         }
 
         private void ThrowIfDisposed()

@@ -15,6 +15,11 @@ internal static class Program
             try { LazyReadCommitTests.RunAll(); return 0; }
             catch (Exception error) { Console.Error.WriteLine(error); return 1; }
         }
+        if (args.Contains("--resources"))
+        {
+            RunResourceContracts();
+            return 0;
+        }
         if (args.Contains("--transaction-lifetime"))
         {
             TransactionLifetimeContracts.RunAll();
@@ -209,7 +214,8 @@ internal static class Program
             (nameof(ResourcesKeepCacheAndStorageCoherent), ResourcesKeepCacheAndStorageCoherent),
             (nameof(ResourcesVerifySingleDiskWrites), ResourcesVerifySingleDiskWrites),
             (nameof(ResourcesPersistNullAfterNegativeCache), ResourcesPersistNullAfterNegativeCache),
-            (nameof(ResourcesPreserveEmptyArraysAndActiveSnapshots), ResourcesPreserveEmptyArraysAndActiveSnapshots),
+            (nameof(ResourcesPreserveEmptyArrays), ResourcesPreserveEmptyArrays),
+            (nameof(RunResourceContracts), RunResourceContracts),
             (nameof(ResourcesRemainCoherentUnderConcurrentWrites), ResourcesRemainCoherentUnderConcurrentWrites),
             (nameof(ResourcesRefreshCommittedReadRoots), ResourcesRefreshCommittedReadRoots),
             (nameof(ResourcesKeepCommittedReadRootsExclusive), ResourcesKeepCommittedReadRootsExclusive),
@@ -860,38 +866,30 @@ internal static class Program
         }
     }
 
-    private static void ResourcesPreserveEmptyArraysAndActiveSnapshots()
+    private static void ResourcesPreserveEmptyArrays()
     {
-        string folder = CreateDatabaseFolder(nameof(ResourcesPreserveEmptyArraysAndActiveSnapshots));
+        string folder = CreateDatabaseFolder(nameof(ResourcesPreserveEmptyArrays));
         try
         {
-            var engine = new DBreezeEngine(folder);
+            using var engine = new DBreezeEngine(folder);
             engine.Resources.Insert("empty-array", Array.Empty<byte>());
             byte[] empty = engine.Resources.Select<byte[]>("empty-array");
             Assert(empty != null && empty.Length == 0,
                 "An empty byte array was confused with the persisted-null sentinel.");
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, true);
+        }
+    }
 
-            for (int i = 0; i < 32; i++)
-                engine.Resources.Insert("snapshot-" + i.ToString("D2"), new byte[] { (byte)i });
-
-            using IEnumerator<KeyValuePair<string, byte[]>> snapshot =
-                engine.Resources.SelectStartsWith<byte[]>("snapshot-").GetEnumerator();
-            Assert(snapshot.MoveNext(), "Prefix snapshot unexpectedly contained no rows.");
-
-            Task disposeTask = Task.Run(engine.Dispose);
-            Assert(SpinWait.SpinUntil(() => engine.Disposed, TimeSpan.FromSeconds(5)),
-                "Engine disposal did not start.");
-            Assert(!disposeTask.IsCompleted,
-                "Engine disposal destroyed storage while a prefix snapshot was active.");
-
-            int count = 1;
-            while (snapshot.MoveNext())
-                count++;
-            AssertEqual(32, count, "Active prefix snapshot was truncated during disposal.");
-            snapshot.Dispose();
-
-            Assert(disposeTask.Wait(TimeSpan.FromSeconds(5)),
-                "Engine disposal did not resume after the prefix snapshot completed.");
+    private static void RunResourceContracts()
+    {
+        string folder = CreateDatabaseFolder(nameof(RunResourceContracts));
+        try
+        {
+            ResourceContracts.RunAll(folder, () => new DBreezeConfiguration());
         }
         finally
         {

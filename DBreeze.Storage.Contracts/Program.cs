@@ -99,6 +99,20 @@ internal static class Program
                 return 0;
             }
 
+            if (EqualsArgument(args[0], "--resources"))
+            {
+                string root = StorageTestSupport.CreateRoot("resources");
+                try
+                {
+                    ResourceContracts.RunAll(root, StorageTestSupport.CreateConfiguration);
+                }
+                finally
+                {
+                    StorageTestSupport.DeleteRoot(root);
+                }
+                return 0;
+            }
+
             if (EqualsArgument(args[0], "--durability-crash-worker"))
             {
                 RequireArguments(args, 5);

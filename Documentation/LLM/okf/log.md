@@ -1,5 +1,9 @@
 # DBreeze Knowledge Update Log
 
+## 2026-12-03
+
+- **Creation** — Documented [Resources cache and storage consistency](resources-consistency.md) and updated the production guidance for value buffers, batch removal, and prefix enumeration.
+
 ## 2026-11-11
 
 - **Correction**: Clarified single-table read-modify-write reservation in
