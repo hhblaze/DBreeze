@@ -7822,12 +7822,15 @@
         </member>
         <member name="M:DBreeze.DBreezeResources.Insert``1(System.String,``0,DBreeze.DBreezeResources.Settings)">
             <summary>Inserts a resource.</summary>
+            <remarks>Copies supplied value buffers.</remarks>
         </member>
         <member name="M:DBreeze.DBreezeResources.Insert``1(System.Collections.Generic.IDictionary{System.String,``0},DBreeze.DBreezeResources.Settings)">
             <summary>Batch insert of resources converted through DataTypesConvertor.</summary>
+            <remarks>Copies supplied value buffers.</remarks>
         </member>
         <member name="M:DBreeze.DBreezeResources.Insert(System.Collections.Generic.IDictionary{System.String,System.Byte[]},DBreeze.DBreezeResources.Settings)">
             <summary>Batch insert of byte-array resources.</summary>
+            <remarks>Copies supplied value buffers.</remarks>
         </member>
         <member name="M:DBreeze.DBreezeResources.Remove(System.Collections.Generic.IList{System.String})">
             <summary>Removes a batch of resources.</summary>
@@ -7836,13 +7839,16 @@
             <summary>Removes one resource.</summary>
         </member>
         <member name="M:DBreeze.DBreezeResources.SelectStartsWith``1(System.String,DBreeze.DBreezeResources.Settings)">
-            <summary>Returns resources with the supplied prefix.</summary>
+            <summary>Streams resources with the supplied prefix in the requested order.</summary>
+            <remarks>Returns independent value buffers. Advancing after disposal throws <see cref="T:System.ObjectDisposedException"/>.</remarks>
         </member>
         <member name="M:DBreeze.DBreezeResources.Select``1(System.Collections.Generic.IList{System.String},DBreeze.DBreezeResources.Settings)">
             <summary>Gets a batch of resources.</summary>
+            <remarks>Returns independent value buffers.</remarks>
         </member>
         <member name="M:DBreeze.DBreezeResources.Select``1(System.String,DBreeze.DBreezeResources.Settings)">
             <summary>Gets one resource from memory or committed storage.</summary>
+            <remarks>Returns independent value buffers.</remarks>
         </member>
         <member name="F:DBreeze.Scheme.AutoCloseOpenTables">
             <summary>

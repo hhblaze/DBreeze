@@ -4,7 +4,7 @@
 
 # DBreeze Database
 
-![DBreeze build](https://img.shields.io/badge/DBreeze%20build-1.138%20production-9933FF.svg)
+![DBreeze build](https://img.shields.io/badge/DBreeze%20build-1.143%20production-9933FF.svg)
 [![License](https://img.shields.io/badge/License-BSD%203,%20FOSS-FC0574.svg)](https://github.com/hhblaze/DBreeze/blob/master/LICENSE)
 ![Roadmap](https://img.shields.io/badge/Roadmap-completed-33CC33.svg)
 [![NuGet downloads](https://img.shields.io/nuget/dt/DBreeze?color=blue&label=Nuget%20downloads)](https://www.nuget.org/packages/DBreeze/)

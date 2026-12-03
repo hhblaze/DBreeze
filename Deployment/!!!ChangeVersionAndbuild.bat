@@ -1,4 +1,4 @@
-"%~dp0Deployer\Deployer\bin\Debug\Deployer.exe" "1.142.2026.1016"
+"%~dp0Deployer\Deployer\bin\Debug\Deployer.exe" "1.143.2026.1203"
 "%~dp0Nuspec\!!!Build.bat"
 
 echo Done...
