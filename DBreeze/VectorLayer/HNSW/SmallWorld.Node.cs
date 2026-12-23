@@ -41,7 +41,12 @@ namespace DBreeze.HNSW
 
                 if(!fromDB)
                 {
+#if DBREEZE_VECTOR_CYCLES
+                    // Search uses a virtual internal node. All long external IDs are valid.
+                    if (id == -1)
+#else
                     if (externalId == uint.MaxValue) //needed for the search (virtual node is being created)
+#endif
                         TempItem = item;
                     else
                     {
@@ -85,7 +90,23 @@ namespace DBreeze.HNSW
                 if (!this.Graph.DistanceCache.TryGetValue(this.Id, departure.Id, out result))
                 {
                     
+#if DBREEZE_VECTOR_CYCLES
+                    var from = departure.Item;
+                    var to = Item;
+                    if (!(from is Array left) || left.Length == 0)
+                        throw new System.IO.InvalidDataException($"Missing HNSW coordinates for ID {departure.ExternalId}.");
+                    if (!(to is Array right) || right.Length == 0)
+                        throw new System.IO.InvalidDataException($"Missing HNSW coordinates for ID {ExternalId}.");
+                    if (left.Length != right.Length)
+                    {
+                        if (Id == -1)
+                            throw new ArgumentException("Query dimension differs from the index.", "queryVector");
+                        throw new System.IO.InvalidDataException("Inconsistent HNSW vector dimensions.");
+                    }
+                    result = Graph._composer._distance(from, to);
+#else
                     result = this.Graph._composer._distance(departure.Item, this.Item); //Access via graph
+#endif
 
                     this.Graph.DistanceCache.Add(this.Id, departure.Id, result);
                 }
@@ -178,6 +199,32 @@ namespace DBreeze.HNSW
                 var levelConnections = this.Connections[level];
                 if ((levelConnections.Count + 1) > GetM(this.Graph.Parameters.M, level))
                 {
+#if DBREEZE_VECTOR_CYCLES
+                    // The heap consumes its input. Keep the original IDs until pruning is complete.
+                    var candidates = new List<Node>(levelConnections.Count + 1);
+                    foreach (int id in levelConnections)
+                        candidates.Add(Graph.NodeCache.GetNode(id));
+                    candidates.Add(newNeighbour);
+
+                    var selected = SelectBestForConnecting(candidates);
+                    if (ProtectedConnections.TryGetValue(level, out var required))
+                    {
+                        // Only preserve existing edges. Do not revive dangling IDs in legacy data.
+                        var kept = new List<int>(selected.Count + required.Count);
+                        foreach (var node in selected)
+                            kept.Add(node.Id);
+                        foreach (int id in required)
+                            if (!kept.Contains(id) && levelConnections.Contains(id))
+                                kept.Add(id);
+                        Connections[level] = kept;
+                    }
+                    else
+                    {
+                        levelConnections.Clear();
+                        foreach (var node in selected)
+                            levelConnections.Add(node.Id);
+                    }
+#else
                     var levelNeighbours = levelConnections.Select(r => this.Graph.NodeCache.GetNode(r)).ToList();
                     levelNeighbours.Add(newNeighbour);
                     
@@ -201,6 +248,7 @@ namespace DBreeze.HNSW
                     }
                     
                     this.Connections[level] = selected.Select(r => r.Id).ToList();
+#endif
                 }
                 else
                 {
@@ -223,6 +271,10 @@ namespace DBreeze.HNSW
                     this.ProtectedConnections[level] = new HashSet<int>();
                 }
                 this.ProtectedConnections[level].Add(nodeId);
+#if DBREEZE_VECTOR_CYCLES
+                if (!Connections[level].Contains(nodeId))
+                    Connections[level].Add(nodeId);
+#endif
                 this.Changed = true;
             }
            
@@ -342,6 +394,46 @@ namespace DBreeze.HNSW
                 * return R
                 */
 
+#if DBREEZE_VECTOR_CYCLES
+                int limit = GetM(Graph.Parameters.M, MaxLevel);
+                var nearest = new BinaryHeap<Node>(candidates, this.Reverse());
+                var result = new List<Node>(limit);
+                bool keep = Graph.Parameters.KeepPrunedConnections;
+                if (keep && nearest.Count <= limit)
+                {
+                    while (nearest.Count > 0)
+                        result.Add(nearest.Pop());
+                    return result;
+                }
+
+                // Compare the candidate with its selected peers. Distances from this
+                // node alone are already ordered by the heap and cannot test diversity.
+                var discarded = keep ? new List<Node>(limit) : null;
+                while (nearest.Count > 0 && result.Count < limit)
+                {
+                    var candidate = nearest.Pop();
+                    var distance = From(candidate);
+                    bool accept = true;
+                    foreach (var peer in result)
+                    {
+                        if (DLt(candidate.From(peer), distance))
+                        {
+                            accept = false;
+                            break;
+                        }
+                    }
+                    if (accept)
+                        result.Add(candidate);
+                    else if (keep && discarded.Count < limit - result.Count)
+                        discarded.Add(candidate);
+                }
+
+                // The discarded prefix is already in increasing distance order.
+                if (keep)
+                    for (int i = 0; i < discarded.Count && result.Count < limit; i++)
+                        result.Add(discarded[i]);
+                return result;
+#else
                 IComparer<Node> closerIsLess = this;
                 IComparer<Node> fartherIsLess = closerIsLess.Reverse();
 
@@ -390,6 +482,7 @@ namespace DBreeze.HNSW
                 }
 
                 return resultHeap.Buffer;
+#endif
             }
         }
     }

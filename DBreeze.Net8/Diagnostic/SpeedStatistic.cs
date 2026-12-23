@@ -5,285 +5,175 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
 using System.Diagnostics;
-
-using DBreeze.Utils;
 
 namespace DBreeze.Diagnostic
 {
-
     public static class SpeedStatistic
     {
         public class Counter
         {
-            ulong cnt = 0;
-            System.Diagnostics.Stopwatch sw = new System.Diagnostics.Stopwatch();
-
-            string name = "";
+            private ulong count;
+            private readonly Stopwatch timer = new Stopwatch();
+            private readonly string name;
 
             public Counter(string counterName)
             {
-                this.name = counterName;
+                name = counterName;
             }
 
             public void Start()
             {
-                cnt++;
-                sw.Start();
+                lock (timer)
+                {
+                    count++;
+                    timer.Start();
+                }
             }
 
             public void Stop()
-            {                
-                sw.Stop();
+            {
+                lock (timer) timer.Stop();
             }
 
             public long ElapsedMs
             {
-                get { return sw.ElapsedMilliseconds; }
+                get { lock (timer) return timer.ElapsedMilliseconds; }
             }
 
             public long ElapsedTicks
             {
-                get { return sw.ElapsedTicks; }
+                get { lock (timer) return timer.ElapsedTicks; }
             }
 
             public ulong QuantityRuns
             {
-                get { return cnt; }
+                get { lock (timer) return count; }
             }
 
             public void Clear()
             {
-                sw.Stop();
-                sw.Reset();
-                cnt = 0;
+                lock (timer)
+                {
+                    timer.Reset();
+                    count = 0;
+                }
+            }
+
+            internal (string Name, ulong Count, long Ticks) Snapshot(bool clear, bool stop)
+            {
+                lock (timer)
+                {
+                    if (stop) timer.Stop();
+                    var sample = (name, count, timer.ElapsedTicks);
+                    if (clear)
+                    {
+                        timer.Reset();
+                        count = 0;
+                    }
+                    return sample;
+                }
             }
 
             public void PrintOut()
             {
-                string output = String.Format("{0}: {1}; Time: {2} ms; {3} ticks ", this.name, cnt, sw.ElapsedMilliseconds, sw.ElapsedTicks);
-                if (ToConsole)
-                    System.Diagnostics.Debug.WriteLine(output);
-                else
-                    System.Diagnostics.Debug.WriteLine(output);
-                
+                Write(Snapshot(false, false), ToConsole);
             }
         }
 
-        static DbReaderWriterLock _sync = new DbReaderWriterLock();
-        static Dictionary<string, Counter> _cntrs = new Dictionary<string, Counter>();
+        // Always acquire the registry before a timer. Output can call user code
+        // through a redirected Console.Out, so never hold either lock while writing.
+        private static readonly Dictionary<string, Counter> Counters = new Dictionary<string, Counter>();
 
         /// <summary>
-        /// Default is Debug.WriteLine, can be changed to Console.WriteLine
+        /// Default is Debug.WriteLine, can be changed to Console.WriteLine.
         /// </summary>
         public static bool ToConsole = false;
 
-        /// <summary>
-        /// Starts counter
-        /// </summary>
-        /// <param name="counterName"></param>
+        /// <summary>Counts every start. Overlapping starts share one running interval.</summary>
         public static void StartCounter(string counterName)
         {
-
-
-            _sync.EnterUpgradeableReadLock();
-            try
+            lock (Counters)
             {
-                if (_cntrs.ContainsKey(counterName))
+                if (!Counters.TryGetValue(counterName, out var counter))
                 {
-                    _cntrs[counterName].Start();
-                    return;
+                    counter = new Counter(counterName);
+                    Counters.Add(counterName, counter);
                 }
-
-                _sync.EnterWriteLock();
-                try
-                {
-                    if (_cntrs.ContainsKey(counterName))
-                    {
-                        _cntrs[counterName].Start();
-                        return;
-                    }
-
-                    Counter nc = new Counter(counterName);
-                    _cntrs.Add(counterName, nc);
-
-                    nc.Start();
-                }
-                finally
-                {
-                    _sync.ExitWriteLock();
-                }
+                counter.Start();
             }
-            finally
-            {
-                _sync.ExitUpgradeableReadLock();
-            }
-
-
         }
 
-        /// <summary>
-        /// Stops counter
-        /// </summary>
-        /// <param name="counterName"></param>
+        /// <summary>Stops a registered counter.</summary>
         public static void StopCounter(string counterName)
         {
-
-            _sync.EnterReadLock();
-            try
+            lock (Counters)
             {
-                if (_cntrs.ContainsKey(counterName))
-                {
-                    _cntrs[counterName].Stop();
-                }
+                if (Counters.TryGetValue(counterName, out var counter))
+                    counter.Stop();
             }
-            finally
-            {
-                _sync.ExitReadLock();
-            }
-
         }
 
-        /// <summary>
-        /// Returns Counter object.
-        /// Can return NULL if counter not found
-        /// </summary>
-        /// <param name="counterName"></param>
-        /// <returns></returns>
+        /// <summary>Returns the registered counter or null.</summary>
         public static Counter GetCounter(string counterName)
         {
-            Counter cnt = null;
-            _sync.EnterReadLock();
-            try
-            {
-                if (_cntrs.ContainsKey(counterName))
-                {
-                    cnt = _cntrs[counterName];
-                }
-            }
-            finally
-            {
-                _sync.ExitReadLock();
-            }
-
-            return cnt;
+            lock (Counters)
+                return Counters.GetValueOrDefault(counterName);
         }
 
+        /// <summary>Stops and removes the registered counters. Existing references keep their totals.</summary>
         public static void ClearAll()
         {
-
-                _sync.EnterWriteLock();
-                try
-                {
-                    foreach (var cnt in _cntrs)
-                    {
-                        cnt.Value.Stop();
-                    }
-
-                    _cntrs.Clear();
-                }
-                finally
-                {
-	                _sync.ExitWriteLock();
-                }
-
-        }
-
-
-        /// <summary>
-        /// Prints out stat for all counters without clearing statistic 
-        /// </summary>
-        public static void PrintOut()
-        {
-            PrintOut(false);
-        }
-
-        /// <summary>
-        /// Prints out counter without clearing statistic for this counter
-        /// </summary>
-        /// <param name="counterName"></param>
-        public static void PrintOut(string counterName)
-        {
-
-            PrintOut(counterName, false);
-            //_sync.EnterReadLock();
-            //try
-            //{
-            //    if (_cntrs.ContainsKey(counterName))
-            //    {
-            //        var cnt = _cntrs[counterName];
-            //        Console.WriteLine("{0}: {1}; Time: {2} ms; {3} ticks ", counterName, cnt.QuantityRuns, cnt.ElapsedMs, cnt.ElapsedTicks);
-            //    }
-            //}
-            //finally
-            //{
-            //    _sync.ExitReadLock();
-            //}           
-
-        }
-
-        /// <summary>
-        /// Prints out specified counter.
-        /// </summary>
-        /// <param name="counterName"></param>
-        /// <param name="withClearingCounter"></param>
-        public static void PrintOut(string counterName,bool withClearingCounter)
-        {
-            _sync.EnterReadLock();
-            try
+            lock (Counters)
             {
-                if (_cntrs.ContainsKey(counterName))
-                {
-                    var cnt = _cntrs[counterName];
-
-                    string output = String.Format("{0}: {1}; Time: {2} ms; {3} ticks ", counterName, cnt.QuantityRuns, cnt.ElapsedMs, cnt.ElapsedTicks);
-                    if (ToConsole)
-                        System.Diagnostics.Debug.WriteLine(output);
-                    else
-                        System.Diagnostics.Debug.WriteLine(output);
-
-                    if (withClearingCounter)
-                        cnt.Clear();
-                }
+                foreach (var counter in Counters.Values) counter.Stop();
+                Counters.Clear();
             }
-            finally
-            {
-                _sync.ExitReadLock();
-            }    
         }
-       
-        /// <summary>
-        /// Prints out stats for all counters
-        /// </summary>
-        /// <param name="withResetingStatistic">resets statistic</param>
+
+        /// <summary>Prints all counters without resetting them.</summary>
+        public static void PrintOut() => PrintOut(false);
+
+        /// <summary>Prints the named counter without resetting it.</summary>
+        public static void PrintOut(string counterName) => PrintOut(counterName, false);
+
+        /// <summary>Optionally resets the named counter in place when taking the sample.</summary>
+        public static void PrintOut(string counterName, bool withClearingCounter)
+        {
+            (string, ulong, long) sample;
+            lock (Counters)
+            {
+                if (!Counters.TryGetValue(counterName, out var counter)) return;
+                sample = counter.Snapshot(withClearingCounter, false);
+            }
+            Write(sample, ToConsole);
+        }
+
+        /// <summary>Optionally stops and unregisters all sampled counters before output.</summary>
         public static void PrintOut(bool withResetingStatistic)
         {
-
-            _sync.EnterReadLock();
-            try
+            bool console = ToConsole;
+            (string, ulong, long)[] samples;
+            lock (Counters)
             {
-                foreach (var cnt in _cntrs)
-                {
-                    string output = String.Format("{0}: {1}; Time: {2} ms; {3} ticks ", cnt.Key, cnt.Value.QuantityRuns, cnt.Value.ElapsedMs, cnt.Value.ElapsedTicks);
-                    if (ToConsole)
-                        System.Diagnostics.Debug.WriteLine(output);
-                    else
-                        System.Diagnostics.Debug.WriteLine(output);
-                    
-                }
+                samples = new (string, ulong, long)[Counters.Count];
+                int index = 0;
+                foreach (var counter in Counters.Values)
+                    samples[index++] = counter.Snapshot(false, withResetingStatistic);
+                if (withResetingStatistic) Counters.Clear();
             }
-            finally
-            {
-                _sync.ExitReadLock();
-            }
+            foreach (var sample in samples) Write(sample, console);
+        }
 
-            if (withResetingStatistic)
-                ClearAll();
-
+        private static void Write((string Name, ulong Count, long Ticks) sample, bool console)
+        {
+#if !DEBUG
+            if (!console) return;
+#endif
+            long ms = Stopwatch.GetElapsedTime(0, sample.Ticks).Ticks / TimeSpan.TicksPerMillisecond;
+            string output = string.Format("{0}: {1}; Time: {2} ms; {3} ticks ", sample.Name, sample.Count, ms, sample.Ticks);
+            if (console) Console.WriteLine(output);
+            else Debug.WriteLine(output);
         }
     }
-
-
 }

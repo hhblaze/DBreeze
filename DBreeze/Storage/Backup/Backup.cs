@@ -14,7 +14,7 @@ namespace DBreeze.Storage
 {
     //For those who doesn't like system snapshot approach.    
 
-    public class Backup:IDisposable
+    public partial class Backup:IDisposable
     {
         internal object lock_ibp_fs = new object();
         FileStream fs = null;
@@ -116,6 +116,14 @@ namespace DBreeze.Storage
             }
         }
 
+#if DBREEZE_BOUND_CONFIGURATION
+        // A relative name belongs to the directory selected by the last setter,
+        // even when a new archive interval starts in a different working directory.
+        private string _activeFolder;
+#else
+        private string _activeFolder { get { return _backupFolderName; } }
+#endif
+
         private void InitBackupFolder()
         {
             try
@@ -128,10 +136,16 @@ namespace DBreeze.Storage
                 
                 //bmFs = new FileStream(Path.Combine(this._backupFolderName, "DBreezeBM.mg1"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, _bufferSize);
 
+#if DBREEZE_BOUND_CONFIGURATION
+                _activeFolder = di.FullName;
+#endif
                 IsActive = true;
             }
             catch (Exception ex)
             {
+#if DBREEZE_BOUND_CONFIGURATION
+                _activeFolder = null;
+#endif
                 IsActive = false;                        
                 throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.BACKUP_FOLDER_CREATE_FAILED, ex);
             }
@@ -212,41 +226,45 @@ namespace DBreeze.Storage
             {
                 this.GetFileStream();
 
-                uint size;
-                int headerLength;
-                switch (type)
-                {
-                    case 0:
-                    case 1:
-                    case 2:
-                        size = checked((uint)(17 + dataCount));
-                        headerLength = 21;
-                        WriteUInt32BigEndian(_recordHeader, 0, size);
-                        WriteUInt64BigEndian(_recordHeader, 4, fileNumber);
-                        _recordHeader[12] = type;
-                        WriteUInt64BigEndian(_recordHeader, 13, EncodeInt64BigEndian(type == 2 ? 0L : pos));
-                        break;
-                    case 3: //recreate table file
-                    case 5: //removing complete table
-                        size = 9;
-                        headerLength = 13;
-                        WriteUInt32BigEndian(_recordHeader, 0, size);
-                        WriteUInt64BigEndian(_recordHeader, 4, fileNumber);
-                        _recordHeader[12] = type;
-                        break;
-                    default:
-                        throw new InvalidDataException("Unknown incremental backup record type.");
-                }
-
-                wasWritten = true;
-                fs.Write(_recordHeader, 0, headerLength);
-                if (dataCount != 0)
-                    fs.Write(data, dataOffset, dataCount);
-                DurabilityTestHooks.Hit("backup.record.written");
+                WriteRecord(fileNumber, type, pos, data, dataOffset, dataCount);
             }
-           
-            //Console.WriteLine(String.Format("{0}> FN: {1} - {2}; at {3} q {4}", writeTime.ToString("dd.MM.yyyy HH:mm:ss"), fileNumber, type.ToString(), pos.ToString(), 
-            //    data.Length.ToString()));
+        }
+
+        // The caller holds lock_ibp_fs and has selected the archive interval.
+        private void WriteRecord(ulong fileNumber, byte type, long pos, byte[] data, int dataOffset, int dataCount)
+        {
+            uint size;
+            int headerLength;
+            switch (type)
+            {
+                case 0:
+                case 1:
+                case 2:
+                    size = checked((uint)(17 + dataCount));
+                    headerLength = 21;
+                    WriteUInt32BigEndian(_recordHeader, 0, size);
+                    WriteUInt64BigEndian(_recordHeader, 4, fileNumber);
+                    _recordHeader[12] = type;
+                    WriteUInt64BigEndian(_recordHeader, 13, EncodeInt64BigEndian(type == 2 ? 0L : pos));
+                    break;
+                case 3: //recreate table file
+                case 4: //recreate rollback file
+                case 5: //removing complete table
+                    size = 9;
+                    headerLength = 13;
+                    WriteUInt32BigEndian(_recordHeader, 0, size);
+                    WriteUInt64BigEndian(_recordHeader, 4, fileNumber);
+                    _recordHeader[12] = type;
+                    break;
+                default:
+                    throw new InvalidDataException("Unknown incremental backup record type.");
+            }
+
+            wasWritten = true;
+            fs.Write(_recordHeader, 0, headerLength);
+            if (dataCount != 0)
+                fs.Write(data, dataOffset, dataCount);
+            DurabilityTestHooks.Hit("backup.record.written");
         }
 
         private static void WriteUInt32BigEndian(byte[] destination, int offset, uint value)
@@ -305,7 +323,7 @@ namespace DBreeze.Storage
 
                 currentBackup = bupTime;
                 string bupFileName = String.Format("dbreeze_ibp_{0}.ibp", bupTime);
-                string fullBackupFileName = Path.Combine(this._backupFolderName, bupFileName);
+                string fullBackupFileName = Path.Combine(_activeFolder, bupFileName);
 
                 //fs = new FileStream(fullBackupFileName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None,_bufferSize,FileOptions.WriteThrough);
                 fs = new FileStream(fullBackupFileName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, _bufferSize,FileOptions.WriteThrough);
@@ -323,7 +341,7 @@ namespace DBreeze.Storage
                     fs.Dispose();
                     currentBackup = bupTime;
                     string bupFileName = String.Format("dbreeze_ibp_{0}.ibp", bupTime);
-                    string fullBackupFileName = Path.Combine(this._backupFolderName, bupFileName);
+                    string fullBackupFileName = Path.Combine(_activeFolder, bupFileName);
                     //fs = new FileStream(fullBackupFileName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, _bufferSize, FileOptions.WriteThrough);
                     fs = new FileStream(fullBackupFileName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, _bufferSize, FileOptions.WriteThrough);
                     fs.Position = fs.Length;

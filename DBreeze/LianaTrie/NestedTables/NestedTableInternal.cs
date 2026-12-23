@@ -18,7 +18,7 @@ namespace DBreeze.DataTypes
     /// <summary>
     /// In developing, will represent a table inside of the other table
     /// </summary>
-    internal class NestedTableInternal:IDisposable
+    internal partial class NestedTableInternal:IDisposable
     {
         internal LTrie table = null;
         NestedTableStorage _storage = null;
@@ -90,14 +90,14 @@ namespace DBreeze.DataTypes
         //internal void CloseTable(bool insertTablesAllowed)
         internal void CloseTable()
         {
-            // The master trie can be auto-closed when its owning Transaction ends.
-            // Its coordinator detaches every nested table before disposing the lock;
-            // a handle disposed afterwards therefore has nothing left to release.
-            if (!CoordinatorOwned)
-                return;
-
-            this.ParentTrie.NestedTablesCoordinator.CloseTable(this);
+            // A detached slot may still have live ancestors. The public
+            // handle releases its references exactly once, even after rollback.
+            if (CoordinatorOwned)
+                ParentTrie.NestedTablesCoordinator.CloseTable(this);
+            ReleaseAncestorHandles();
         }
+
+        partial void ReleaseAncestorHandles();
 
         private LTrie ParentTrie
         {
@@ -120,6 +120,13 @@ namespace DBreeze.DataTypes
             return _masterTrie.ModificationSessionId;
         }
 
+        partial void EnsureSlotAvailable(bool write);
+
+        internal void EnsureParentPresent(bool write = true)
+        {
+            EnsureSlotAvailable(write);
+        }
+
         internal int ValidateWriteHandleState(int handleState)
         {
 #if NET35 || NETr40
@@ -135,6 +142,7 @@ namespace DBreeze.DataTypes
                 if (_masterTrie._modificationThreadId != -1)
                     throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTION_DOESNT_EXIST);
 
+                EnsureSlotAvailable(true);
                 return currentThreadId;
             }
 
@@ -148,6 +156,7 @@ namespace DBreeze.DataTypes
             if (_masterTrie._modificationThreadId != currentThreadId)
                 throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTION_CANBEUSED_FROM_ONE_THREAD);
 
+            EnsureSlotAvailable(true);
             return currentThreadId;
         }
 
@@ -206,14 +215,17 @@ namespace DBreeze.DataTypes
 
         internal long SetNewRootStart(ulong fullValueStart, long newValueStart, byte[] structuralKey)
         {
-            _fullValueStart = fullValueStart;
             if (structuralKey != null)
                 _key = structuralKey;
 
-            table.Storage.TrieSettings.ROOT_START = newValueStart + this._shiftFromValueStart;
-            _rootStart = table.Storage.TrieSettings.ROOT_START;
+            return SetRootAddress(fullValueStart, newValueStart + _shiftFromValueStart);
+        }
 
-            return _rootStart;
+        internal long SetRootAddress(ulong fullValueStart, long rootStart)
+        {
+            _fullValueStart = fullValueStart;
+            table.Storage.TrieSettings.ROOT_START = rootStart;
+            return _rootStart = rootStart;
         }
 
         
@@ -250,11 +262,23 @@ namespace DBreeze.DataTypes
 
         internal NestedTable GetTable<TKey>(TKey key, uint tableIndex,bool insertIsAllowed)
         {
+#if DBREEZE_BOUND_CONFIGURATION
+            // GetKey can persist a previously modified branch of the writer.
+            if (!LTrie.TryGetNestedTableOffset(tableIndex, out _, table.Storage.TrieSettings.ROOT_SIZE))
+            {
+                if (insertIsAllowed)
+                    throw LTrie.InvalidNestedTableIndex(tableIndex);
+                return new NestedTable(null, false, false);
+            }
+#endif
             byte[] btKey = DataTypesConvertor.ConvertKey<TKey>(key);
             LTrieRow row = null;
 
             if (insertIsAllowed)        //Insert of table is allowed by calls generation
             {
+#if DBREEZE_BOUND_CONFIGURATION
+                LTrie.ValidateNestedTableWriteKey(btKey);
+#endif
                 row = table.GetKey(ref btKey, null, true);
                 return table.GetTable(row, ref btKey, tableIndex, this._masterTrie, true, false, this);
             }

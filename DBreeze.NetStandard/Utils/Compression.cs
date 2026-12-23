@@ -79,6 +79,9 @@ namespace DBreeze.Utils
         /// <returns></returns>
         public static byte[] GZip_Decompress(this byte[] data)
         {
+#if DBREEZE_STREAM_END
+            return CompressedInput.GZip(data);
+#else
             int length = 100000;
             byte[] Ob = new byte[length];
             byte[] result = null;
@@ -117,6 +120,7 @@ namespace DBreeze.Utils
             }
 
             return result;
+#endif
         }
     }
 }

@@ -5,6 +5,7 @@
 
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.MemoryMappedFiles;
@@ -21,7 +22,7 @@ namespace DBreeze.Storage
     /// Specially designed for DBreeze specific storage format.
     /// Not for common usage.
     /// </summary>
-    internal class FSR : IStorage
+    internal partial class FSR : IStorage
     {
         //!!try catches can be taken away from reads and writes, when procs are fully balanced
 
@@ -63,6 +64,7 @@ namespace DBreeze.Storage
         int maxRandomBufferSize = 3000000; //Random buffer size before flush
         int maxRandomElementsCount = 500; //Random buffer maximal quantity of elements in buffer before flush
 
+        readonly bool _countPendingSegments;
         int _seqBufCapacity = 1048576;
         MemoryStorage _seqBuf = new MemoryStorage(1024, 1024 * 100, MemoryStorage.eMemoryExpandStartegy.FIXED_LENGTH_INCREASE);
 
@@ -197,7 +199,31 @@ namespace DBreeze.Storage
             return new StorageLockScope(lock_fs, _sharedReadLane, true);
         }
 
+        internal enum RollbackCleanup { Recreate, PreserveIdentity, Standalone }
+
+        internal abstract class SystemFileSettings : TrieSettings
+        {
+            internal ReadOnlyMemory<byte> ExpectedIds;
+        }
+
+        // Reading the recovered schema is necessary to verify the placement.
+        // Recycling an inactive log can wait until that decision is made.
+        internal sealed class SchemaSettings : SystemFileSettings
+        {
+            internal FSR PendingCleanup;
+
+            internal void CompleteOpen(bool registered)
+            {
+                var storage = PendingCleanup;
+                PendingCleanup = null;
+                storage?.RecycleRollbackFile(registered);
+            }
+        }
+
         public FSR(string fileName, TrieSettings trieSettings, DBreezeConfiguration configuration)
+            : this(fileName, trieSettings, configuration, false) { }
+
+        internal FSR(string fileName, TrieSettings trieSettings, DBreezeConfiguration configuration, bool restoreSource, bool userTable = false, FileMode mode = FileMode.OpenOrCreate, RollbackCleanup cleanup = RollbackCleanup.Recreate)
         {
             this._fileName = fileName;
             _isTransactionJournal = Path.GetFileName(fileName)
@@ -208,11 +234,97 @@ namespace DBreeze.Storage
             DefaultPointerLen = this._trieSettings.POINTER_LENGTH;
 
             _backupIsActive = this._configuration.Backup.IsActive;
+            _countPendingSegments = userTable && !_backupIsActive;
 
-            //Transforms fileName into ulong digit
-            ulFileName = this._configuration.Backup.BackupFNP.ParseFilename(Path.GetFileNameWithoutExtension(this._fileName));
+            // Only backup records identify a file by its numeric id.
+            if (_backupIsActive)
+                ulFileName = configuration.Backup.BackupFNP.ParseFilename(Path.GetFileNameWithoutExtension(fileName));
 
-            InitFiles();
+            FileStream data = null;
+            if (restoreSource)
+                data = OpenValidatedSource(fileName, trieSettings);
+            else if (trieSettings.RollbackRecovery == RollbackRecoveryIntent.FinalizeJournalCommitted)
+                data = OpenCommittedData(fileName, trieSettings);
+            InitFiles(data, mode, cleanup);
+        }
+
+        // Check one file at a time. A journal can include the same table in
+        // several decisions, and must not require one live handle per name.
+        internal static bool HasCommittedData(string path, TrieSettings settings, bool requireFiles)
+        {
+            try
+            {
+                using var data = OpenCommittedData(path, settings);
+                if (requireFiles)
+                {
+                    // Preflight every participant before clearing the first marker.
+                    using var rollback = OpenFile(path + ".rol", FileMode.Open);
+                    using var helper = OpenFile(path + ".rhp", FileMode.Open);
+                    if (OperatingSystem.IsWindows())
+                    {
+                        // Reject a shared participant before finalizing any table.
+                        IndependentWindowsLength(data.SafeFileHandle, path);
+                        IndependentWindowsLength(rollback.SafeFileHandle, rollback.Name);
+                        IndependentWindowsLength(helper.SafeFileHandle, helper.Name);
+                    }
+                }
+                return true;
+            }
+            catch (FileNotFoundException) when (!requireFiles)
+            {
+                // Older journals can include the source of a completed transfer.
+                // Only a completely absent file set is compatible with that case.
+                using var rollback = OpenCompanion(path + ".rol");
+                using var helper = OpenCompanion(path + ".rhp");
+                if (rollback != null || helper != null)
+                    throw;
+                return false;
+            }
+        }
+
+        // Check again under the handle that InitFiles will use. A file removed
+        // or shortened since the first pass must not become a fresh empty table.
+        private static FileStream OpenCommittedData(string path, TrieSettings settings)
+        {
+            var data = OpenFile(path, FileMode.Open);
+            try
+            {
+                if (GetLength(data) < settings.ROOT_SIZE)
+                    throw new InvalidDataException($"Committed table '{path}' has an incomplete root.");
+                return data;
+            }
+            catch
+            {
+                data.Dispose();
+                throw;
+            }
+        }
+
+        // Hold the same exclusive handle from validation through initialization. A missing
+        // or empty donor must never reach normal table creation or rollback processing.
+        private static FileStream OpenRestoreDataFile(string fileName)
+        {
+            FileStream data;
+            try
+            {
+                data = OpenFile(fileName, FileMode.Open);
+            }
+            catch (DirectoryNotFoundException ex)
+            {
+                throw new FileNotFoundException("The source table directory does not exist.", fileName, ex);
+            }
+
+            try
+            {
+                if (GetLength(data) == 0)
+                    throw new FileNotFoundException("The source table file is empty.", fileName);
+                return data;
+            }
+            catch
+            {
+                data.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
@@ -298,16 +410,37 @@ namespace DBreeze.Storage
 
         #region Initialization
 
-        private void InitFiles()
+        private void InitFiles(FileStream existingData = null, FileMode mode = FileMode.OpenOrCreate, RollbackCleanup cleanup = RollbackCleanup.Recreate)
         {
             //Creates filestreams and rollbacks, restores rollback to the initial file, if necessary
 
             try
             {
-                this._fsData = OpenFile(this._fileName);
-                this._fsRollback = OpenFile(this._fileName + ".rol");
-                this._fsRollbackHelper = OpenFile(this._fileName + ".rhp");
-                _physicalDataLength = GetLength(_fsData);
+                // The existence test in Scheme cannot guarantee that a file
+                // is still absent here. Never adopt an existing file for a new name.
+                _fsData = existingData ?? OpenFile(_fileName, mode);
+                _fsRollback = OpenFile(_fileName + ".rol", mode);
+                _fsRollbackHelper = OpenFile(_fileName + ".rhp", mode);
+                if (_trieSettings is PinnedSettings pin)
+                    CheckOpenedFiles(pin, replaced: mode == FileMode.CreateNew);
+                else if (_trieSettings is SystemFileSettings system && !system.ExpectedIds.IsEmpty)
+                    CheckOpenedSystemFiles(system.ExpectedIds.Span);
+                // First use of a registered queue or resource table still emits
+                // only the initial root. The reset event belongs to new user tables.
+                if (mode == FileMode.CreateNew && _backupIsActive && !_trieSettings.InternalTable)
+                    _configuration.Backup.WriteBackupElement(ulFileName, 5, 0, null);
+
+                // A hard link can appear after registration without changing the file ID.
+                // Closed-set capture only reads its source and may allow shared names.
+                bool independent = mode == FileMode.Open && cleanup != RollbackCleanup.Standalone &&
+                    OperatingSystem.IsWindows();
+                _physicalDataLength = independent
+                    ? IndependentWindowsLength(_fsData.SafeFileHandle, _fileName)
+                    : GetLength(_fsData);
+                // OpenRegistered must not turn a missing or incomplete
+                // table into a new one. Validate the handle we actually opened.
+                if (mode == FileMode.Open && _physicalDataLength < _trieSettings.ROOT_SIZE)
+                    throw new InvalidDataException($"Incomplete DBreeze table '{_fileName}'.");
 
                 //!!!!We dont have this value in root yet, could have and economize tail of the file in case if rollback occured
 
@@ -329,19 +462,18 @@ namespace DBreeze.Storage
 
                 eofData = _physicalDataLength;
 
-                //Check is .rhp is empty add 0 pointer
-                if (GetLength(_fsRollbackHelper) == 0)
+                long markerLength = independent
+                    ? IndependentWindowsLength(_fsRollbackHelper.SafeFileHandle, _fsRollbackHelper.Name)
+                    : GetLength(_fsRollbackHelper);
+                // Even an inactive rollback file will be reused on the next write.
+                long rollbackLength = independent
+                    ? IndependentWindowsLength(_fsRollback.SafeFileHandle, _fsRollback.Name)
+                    : 0;
+                if (markerLength != 0)
                 {
-                    //no sense to write here
-
-                    //_fsRollbackHelper.Position = 0;
-                    //_fsRollbackHelper.Write(eofRollback.To_8_bytes_array_BigEndian(), 0, 8);
-
-                    //NET_Flush(_fsRollbackHelper);
-                }
-                else
-                {
-                    InitRollback();
+                    InitRollback(markerLength, mode);
+                    if ((independent ? rollbackLength : GetLength(_fsRollback)) >= MaxRollbackFileSize)
+                        ScheduleRollbackCleanup(cleanup);
                 }
 
 
@@ -372,34 +504,34 @@ namespace DBreeze.Storage
             public long Length;
         }
 
-        private void InitRollback()
+        private void InitRollback(long length, FileMode mode)
         {
-            byte[] btWork = new byte[8];
-            int markerLength = (int)Math.Min(GetLength(_fsRollbackHelper), btWork.Length);
-            ReadExactlyAt(_fsRollbackHelper, btWork, 0, markerLength, 0);
-            eofRollback = btWork.To_Int64_BigEndian();
-
+            // The durable journal has already decided this participant. Its
+            // rollback length is no longer needed, even if the marker is torn.
             if (_trieSettings.RollbackRecovery == RollbackRecoveryIntent.FinalizeJournalCommitted)
             {
-                FinalizeJournalCommittedRollback();
+                ClearRollbackMarker(true);
                 return;
             }
 
-            if (eofRollback == 0)
+            // In an explicitly opened existing set, a prefix cannot tell us
+            // whether the low bytes held zero or a pending rollback length.
+            Span<byte> marker = stackalloc byte[sizeof(long)];
+            if (length < marker.Length)
             {
-                RecreateRollbackFileIfNeeded();
-                return;
+                if (mode == FileMode.Open)
+                    throw new InvalidDataException($"Incomplete DBreeze rollback marker: '{_fileName}.rhp'.");
+                // Ordinary opens historically zero-extend a short marker.
+                marker.Clear();
             }
+            ReadExactlyAt(_fsRollbackHelper, marker[..(int)Math.Min(length, marker.Length)], 0);
+            eofRollback = BinaryPrimitives.ReadInt64BigEndian(marker) ^ long.MinValue;
 
-            RestoreInitRollback();
-            ClearRollbackMarker(false);
-            RecreateRollbackFileIfNeeded();
-        }
-
-        private void FinalizeJournalCommittedRollback()
-        {
-            ClearRollbackMarker(true);
-            RecreateRollbackFileIfNeeded();
+            if (eofRollback != 0)
+            {
+                RestoreInitRollback(mode == FileMode.Open);
+                ClearRollbackMarker(false);
+            }
         }
 
         private void ClearRollbackMarker(bool synchronizeBackup)
@@ -419,10 +551,34 @@ namespace DBreeze.Storage
             }
         }
 
-        private void RecreateRollbackFileIfNeeded()
+        private void ScheduleRollbackCleanup(RollbackCleanup cleanup)
         {
-            if (GetLength(_fsRollback) < MaxRollbackFileSize)
+            if (_trieSettings is SchemaSettings schema)
+            {
+                schema.PendingCleanup = this;
                 return;
+            }
+
+            // Registration checks these two reserved system tables offline.
+            // Their next engine open owns any optional log cleanup.
+            if (cleanup == RollbackCleanup.Standalone &&
+                Path.GetFileName(_fileName) is Scheme.SchemaFileName or "_DBreezeTranJrnl")
+                return;
+
+            RecycleRollbackFile(cleanup == RollbackCleanup.PreserveIdentity || _trieSettings is RetainedSystemSettings);
+        }
+
+        private void RecycleRollbackFile(bool keepRollbackFile)
+        {
+
+            // The marker is inactive and we hold the exclusive handle. Keep
+            // the approved identity across automatic log recycling on reopen.
+            if (keepRollbackFile)
+            {
+                _fsRollback.SetLength(0);
+                DurabilityTestHooks.Hit("recovery.rollback.recycled");
+                return;
+            }
 
             _fsRollback.Dispose();
             File.Delete(_fileName + ".rol");
@@ -430,22 +586,33 @@ namespace DBreeze.Storage
             DurabilityTestHooks.Hit("recovery.rollback.recycled");
         }
 
-        void RestoreInitRollback()
+        private void RestoreInitRollback(bool requireCompleteLog)
         {
             List<StartupRollbackRecord> records;
-            try
+            if (requireCompleteLog)
             {
-                records = ReadStartupRollbackRecords();
+                // Validate the entire active range before applying any before-image.
+                // A partial copy cannot be repaired by replaying only its prefix.
+                if (eofRollback < 0)
+                    throw new InvalidDataException($"Invalid DBreeze rollback length: '{_fileName}.rhp'.");
+                records = ReadRestoreRecords(_fsRollback, _physicalDataLength, eofRollback, DefaultPointerLen);
             }
-            catch (InvalidDataException)
+            else
             {
-                RestoreInitRollbackLegacyCompatible();
-                return;
-            }
-            catch (EndOfStreamException)
-            {
-                RestoreInitRollbackLegacyCompatible();
-                return;
+                try
+                {
+                    records = ReadStartupRollbackRecords(_fsRollback, eofRollback, DefaultPointerLen);
+                }
+                catch (InvalidDataException)
+                {
+                    RestoreInitRollbackLegacyCompatible();
+                    return;
+                }
+                catch (EndOfStreamException)
+                {
+                    RestoreInitRollbackLegacyCompatible();
+                    return;
+                }
             }
 
             byte[] copyBuffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
@@ -477,28 +644,28 @@ namespace DBreeze.Storage
             DurabilityTestHooks.Hit("recovery.data.flushed");
         }
 
-        private List<StartupRollbackRecord> ReadStartupRollbackRecords()
+        private static List<StartupRollbackRecord> ReadStartupRollbackRecords(FileStream rollback, long end, int width)
         {
-            int headerLength = 1 + DefaultPointerLen + 4;
+            int headerLength = 1 + width + 4;
             byte[] header = new byte[headerLength];
             List<StartupRollbackRecord> records = new List<StartupRollbackRecord>();
             long rollbackPosition = 0;
 
-            while (rollbackPosition < eofRollback)
+            while (rollbackPosition < end)
             {
-                if (eofRollback - rollbackPosition < headerLength)
+                if (end - rollbackPosition < headerLength)
                     throw new InvalidDataException("Incomplete rollback record header.");
 
-                ReadExactlyAt(_fsRollback, header, 0, header.Length, rollbackPosition);
+                ReadExactlyAt(rollback, header, 0, header.Length, rollbackPosition);
                 if (header[0] != 1)
                     throw new InvalidDataException("Unknown rollback protocol.");
 
                 ulong targetOffset = 0;
-                for (int i = 0; i < DefaultPointerLen; i++)
+                for (int i = 0; i < width; i++)
                     targetOffset = (targetOffset << 8) | header[1 + i];
 
                 uint dataLength = 0;
-                int lengthOffset = 1 + DefaultPointerLen;
+                int lengthOffset = 1 + width;
                 for (int i = 0; i < 4; i++)
                     dataLength = (dataLength << 8) | header[lengthOffset + i];
 
@@ -507,7 +674,7 @@ namespace DBreeze.Storage
 
                 long payloadOffset = rollbackPosition + headerLength;
                 long recordEnd = payloadOffset + dataLength;
-                if (recordEnd < rollbackPosition || recordEnd > eofRollback)
+                if (recordEnd < rollbackPosition || recordEnd > end)
                     throw new InvalidDataException("Incomplete rollback record payload.");
                 if ((long)targetOffset > Int64.MaxValue - dataLength)
                     throw new InvalidDataException("Rollback target range is too large.");
@@ -529,7 +696,6 @@ namespace DBreeze.Storage
         {
             int headerLength = 1 + DefaultPointerLen + 4;
             byte[] header = new byte[headerLength];
-            byte[] copyBuffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
             long rollbackPosition = 0;
             byte[] pendingBufferedWrite = null;
             long pendingBufferedWriteOffset = 0;
@@ -546,6 +712,7 @@ namespace DBreeze.Storage
             long rollbackLength = GetLength(_fsRollback);
             long readableEnd = eofRollback < rollbackLength ? eofRollback : rollbackLength;
 
+            byte[] copyBuffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
             try
             {
                 while (rollbackPosition < readableEnd)
@@ -657,12 +824,12 @@ namespace DBreeze.Storage
             finally { WritePathDiagnostics.FlushFinished(started, _isTransactionJournal); }
         }
 
-        private static FileStream OpenFile(string path)
+        private static FileStream OpenFile(string path, FileMode mode = FileMode.OpenOrCreate)
         {
             return new FileStream(path, new FileStreamOptions
             {
                 Access = FileAccess.ReadWrite,
-                Mode = FileMode.OpenOrCreate,
+                Mode = mode,
                 Share = FileShare.None,
                 BufferSize = 1,
                 // The shared read lane supplies the historical 8 KiB locality. Keeping the OS
@@ -901,84 +1068,13 @@ namespace DBreeze.Storage
         /// <param name="newTableFullPath"></param>
         public void RestoreTableFromTheOtherTable(string newTableFullPath)
         {
-            if (String.IsNullOrEmpty(newTableFullPath))
-                throw new ArgumentNullException(nameof(newTableFullPath));
-
-            using (AcquireWriteLock())
-            {
-                string source = Path.GetFullPath(newTableFullPath);
-                string destination = Path.GetFullPath(_fileName);
-                StringComparison comparison = OperatingSystem.IsWindows()
-                    ? StringComparison.OrdinalIgnoreCase
-                    : StringComparison.Ordinal;
-
-                if (String.Equals(source, destination, comparison))
-                    throw new ArgumentException("Source and destination table paths must differ.", nameof(newTableFullPath));
-                if (!File.Exists(source))
-                    throw new FileNotFoundException("Source table does not exist.", source);
-
-                string suffix = ".restore-backup-" + Guid.NewGuid().ToString("N");
-                string[] destinationFiles = { destination, destination + ".rol", destination + ".rhp" };
-                string[] sourceFiles = { source, source + ".rol", source + ".rhp" };
-                string[] backupFiles = { destination + suffix, destination + ".rol" + suffix, destination + ".rhp" + suffix };
-                bool[] destinationMoved = new bool[3];
-                bool[] sourceMoved = new bool[3];
-
-                CloseStorageStreams();
-
-                try
-                {
-                    for (int i = 0; i < destinationFiles.Length; i++)
-                    {
-                        if (!File.Exists(destinationFiles[i]))
-                            continue;
-                        File.Move(destinationFiles[i], backupFiles[i]);
-                        destinationMoved[i] = true;
-                    }
-
-                    for (int i = 0; i < sourceFiles.Length; i++)
-                    {
-                        if (!File.Exists(sourceFiles[i]))
-                            continue;
-                        File.Move(sourceFiles[i], destinationFiles[i]);
-                        sourceMoved[i] = true;
-                    }
-
-                    ResetBuffers();
-                    InitFiles();
-
-                    for (int i = 0; i < backupFiles.Length; i++)
-                    {
-                        if (File.Exists(backupFiles[i]))
-                            File.Delete(backupFiles[i]);
-                    }
-                }
-                catch
-                {
-                    CloseStorageStreams();
-
-                    for (int i = sourceFiles.Length - 1; i >= 0; i--)
-                    {
-                        if (sourceMoved[i] && File.Exists(destinationFiles[i]) && !File.Exists(sourceFiles[i]))
-                            File.Move(destinationFiles[i], sourceFiles[i]);
-                    }
-
-                    for (int i = destinationFiles.Length - 1; i >= 0; i--)
-                    {
-                        if (!destinationMoved[i] || !File.Exists(backupFiles[i]))
-                            continue;
-                        if (File.Exists(destinationFiles[i]))
-                            File.Delete(destinationFiles[i]);
-                        File.Move(backupFiles[i], destinationFiles[i]);
-                    }
-
-                    ResetBuffers();
-                    InitFiles();
-                    throw;
-                }
-
-            }
+            var files = new RestoreFiles(newTableFullPath, _fileName);
+            RestoreFromDisk(files);
+            files.CheckCleanup();
         }
+
+        internal static FileStream OpenExternalRestoreSource(RestoreFiles files) =>
+            OpenValidatedSource(files.Source[0], new TrieSettings());
 
         private void CloseStorageStreams()
         {
@@ -1008,11 +1104,43 @@ namespace DBreeze.Storage
 
         #region "Recreate Files"
 
+        internal sealed class RetainedSystemSettings : SystemFileSettings { }
+
+        // The journal owner has finalized the decisions, or the deferred
+        // indexer found an empty queue on startup. Keep the three handles
+        // and commit an empty root before trimming the unused tail.
+        private void ResetEmptySystemTable()
+        {
+            int length = _trieSettings.ROOT_SIZE;
+            Table_WriteByOffset(0L, new byte[length]);
+            Commit();
+            DurabilityTestHooks.Hit("journal.empty-root.committed");
+
+            using (AcquireWriteLock())
+            {
+                InvalidateCommittedMappedView();
+                _fsData.SetLength(length);
+                DurabilityTestHooks.Hit("journal.tail.trimmed");
+                _fsRollback.SetLength(0);
+                DurabilityTestHooks.Hit("journal.rollback.trimmed");
+                _fsRollbackHelper.SetLength(0);
+                DurabilityTestHooks.Hit("journal.helper.trimmed");
+                ResetBuffers();
+                eofData = _physicalDataLength = length;
+                Volatile.Write(ref _storageFixTimeTicks, DateTime.UtcNow.Ticks);
+            }
+        }
+
         /// <summary>
         ///
         /// </summary>
         public void RecreateFiles()
         {
+            if (_trieSettings is RetainedSystemSettings)
+            {
+                ResetEmptySystemTable();
+                return;
+            }
             using (AcquireWriteLock())
             {
                 DisposeCommittedMappedView();
@@ -1049,7 +1177,7 @@ namespace DBreeze.Storage
                 File.Delete(this._fileName + ".rol");
                 File.Delete(this._fileName + ".rhp");
 
-                InitFiles();
+                InitFiles(mode: _trieSettings is PinnedSettings ? FileMode.CreateNew : FileMode.OpenOrCreate);
 
             }
         }
@@ -1154,7 +1282,10 @@ namespace DBreeze.Storage
         /// </summary>
         /// <param name="offset"></param>
         /// <param name="data"></param>
-        public void Table_WriteByOffset(long offset, byte[] data)
+        public void Table_WriteByOffset(long offset, byte[] data) =>
+            WriteByOffset(offset, data, copyInput: false);
+
+        internal void WriteByOffset(long offset, byte[] data, bool copyInput)
         {
 
             /* Emulation of the direct save without random cache */
@@ -1207,11 +1338,17 @@ namespace DBreeze.Storage
                     throw new Exception("FSR.WriteByOffset: offset + data.Length > (_fsData.Length + seqEOF)");
                 }
 
-                _randBuf.Add(offset, data);
+                if (copyInput)
+                    _randBuf.AddSnapshot(offset, data);
+                else
+                    _randBuf.Add(offset, data);
                 usedBufferSize = checked(usedBufferSize + data.Length);
 
-                //if we are able to store data into buffer lets do it
-                if (usedBufferSize >= maxRandomBufferSize || _randBuf.WriteOperations > maxRandomElementsCount)
+                // A user trie repeatedly rewrites the same nodes while growing.
+                // Bound pending ranges, while charging every write to the byte limit.
+                // Direct storage clients and backup retain their original flush points.
+                int pending = _countPendingSegments ? _randBuf.Count : _randBuf.WriteOperations;
+                if (usedBufferSize >= maxRandomBufferSize || pending > maxRandomElementsCount)
                     FlushRandomBuffer();
             }
         }
@@ -2225,6 +2362,7 @@ namespace DBreeze.Storage
                 _rollbackCache.Clear();
 
                 eofData = _physicalDataLength;
+                TransactionalCommitIsStarted = false;
                 InvalidateCommittedMappedView();
 
             }
@@ -2269,8 +2407,7 @@ namespace DBreeze.Storage
                 {
                     //Finalizing rollback helper
 
-                    eofRollback = 0;
-                    byte[] marker = eofRollback.To_8_bytes_array_BigEndian();
+                    byte[] marker = 0L.To_8_bytes_array_BigEndian();
                     WriteAt(_fsRollbackHelper, marker, 0, marker.Length, 0);
                     DurabilityTestHooks.Hit("storage.zero-marker.written");
 
@@ -2279,9 +2416,11 @@ namespace DBreeze.Storage
 
                     if (_backupIsActive)
                     {
-                        this._configuration.Backup.WriteBackupElement(ulFileName, 2, 0, eofRollback.To_8_bytes_array_BigEndian());
+                        this._configuration.Backup.WriteBackupElement(ulFileName, 2, 0, marker);
                         this._configuration.Backup.Flush();
                     }
+                    // If any write or flush fails, the same finish can retry it.
+                    eofRollback = 0;
                 }
 
                 unchecked { CommittedReadEpoch++; }
@@ -2297,23 +2436,7 @@ namespace DBreeze.Storage
         /// <summary>
         ///
         /// </summary>
-        public void TransactionalRollback()
-        {
-            try
-            {
-                using (AcquireWriteLock())
-                {
-                    RollbackCore();
-                    TransactionalCommitIsStarted = false;
-                    InvalidateCommittedMappedView();
-                }
-            }
-            catch (Exception ex)
-            {
-                IsOperable = false;
-                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.RESTORE_ROLLBACK_DATA_FAILED, _fileName, ex);
-            }
-        }
+        public void TransactionalRollback() => Rollback();
 
         /// <summary>
         /// Standard and transactional rollback
@@ -2325,6 +2448,7 @@ namespace DBreeze.Storage
                 using (AcquireWriteLock())
                 {
                     RollbackCore();
+                    TransactionalCommitIsStarted = false;
                     InvalidateCommittedMappedView();
                 }
             }

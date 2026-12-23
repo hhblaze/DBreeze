@@ -15,13 +15,18 @@ namespace DBreeze.LianaTrie
 {
     internal class NestedTableStorage :IStorage
     {
-        IStorage _masterStorage = null;
+        // The nested table reader expects five-byte links at every depth.
+        internal const ushort PointerLength = 5;
+        internal DBreeze.DataTypes.NestedTableInternal Owner;
+        readonly IStorage _masterStorage;
+        internal IStorage MasterStorage => _masterStorage;
         TrieSettings _trieSettings = null;
 
         public NestedTableStorage(IStorage masterStorage, TrieSettings trieSettings)
         {
             _masterStorage = masterStorage;
             _trieSettings = trieSettings;
+            _trieSettings.POINTER_LENGTH = PointerLength;
         }
 
         public TrieSettings TrieSettings
@@ -42,9 +47,34 @@ namespace DBreeze.LianaTrie
             get { return _masterStorage.Table_FileName; }
         }
 
+        internal static void CheckRootWidth(ReadOnlySpan<byte> root, int masterWidth)
+        {
+            // A legacy mixed root stored a master-width pointer before its count,
+            // even though the child nodes used five-byte fields.
+            ReadOnlySpan<byte> signature = "dbreeze.tiesky.com"u8;
+            int start = 2 + masterWidth + sizeof(ulong);
+            if (masterWidth != PointerLength && root.Length >= start + signature.Length &&
+                root[0] == 1 && root[1] == 1 && root.Slice(start, signature.Length).SequenceEqual(signature))
+                throw new System.IO.InvalidDataException("Nested table root and node pointer widths disagree.");
+        }
+
         public byte[] Table_WriteToTheEnd(byte[] data)
         {
-            return this._masterStorage.Table_WriteToTheEnd(data);            
+            byte[] pointer = _masterStorage.Table_WriteToTheEnd(data);
+            return pointer is { Length: PointerLength } ? pointer : AlignPointer(pointer);
+        }
+
+        private static byte[] AlignPointer(byte[] pointer)
+        {
+            if (pointer == null || pointer.Length < 1 || pointer.Length > sizeof(long))
+                throw new InvalidOperationException("Invalid storage pointer length.");
+
+            ReadOnlySpan<byte> address = pointer.AsSpan().TrimStart((byte)0);
+            if (address.Length > PointerLength)
+                throw new InvalidOperationException("Storage position does not fit the nested table pointer length.");
+            byte[] result = new byte[PointerLength];
+            address.CopyTo(result.AsSpan(PointerLength - address.Length));
+            return result;
         }
 
         public void Table_WriteByOffset(long offset, byte[] data)

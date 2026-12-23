@@ -25,7 +25,7 @@ namespace DBreeze.Utils
                 /// </summary>
                 ISO,
                 /// <summary>
-                /// Unix Epoch Milliseconds. Fastest for both operations
+                /// Unix epoch delta in ticks, truncated to whole milliseconds and written as UInt64.
                 /// </summary>
                 EpochTime,
                 /// <summary>

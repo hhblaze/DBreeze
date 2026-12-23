@@ -116,6 +116,15 @@ namespace DBreeze.HNSW
                     //System.Diagnostics.Debug.WriteLine($"[DBREEZE:] Graph.Flush() - NodesFlushed={nodesFlushed}, Changed={this.Changed}");
 
                     this.NodeCache.Clear();
+#if DBREEZE_VECTOR_CYCLES
+                    // AddItems traverses the entry object directly. Keep that
+                    // same object in the write set for subsequent edge edits.
+                    if (entryPoint != null)
+                    {
+                        entryPoint.Changed = false;
+                        this.NodeCache.AddNode(entryPoint);
+                    }
+#endif
                     
                     // Ensure bucket metadata is always saved when graph has data
                     // This fixes the issue where Count changes weren't being persisted
@@ -225,6 +234,11 @@ namespace DBreeze.HNSW
                         var oldEntryPoint = entryPoint;
                         entryPoint = newNode;
                         
+#if DBREEZE_VECTOR_CYCLES
+                        // A naturally selected edge can still be pruned on either side.
+                        newNode.ProtectConnection(oldEntryPoint.Id, 0);
+                        oldEntryPoint.ProtectConnection(newNode.Id, 0);
+#else
                         //Console.WriteLine($"[DBREEZE:] Graph.AddItems() - EntryPoint CHANGED: Old EP NodeId={oldEntryPoint.Id} (ExtId={oldEntryPoint.ExternalId}, MaxLevel={oldEntryPoint.MaxLevel}) -> New EP NodeId={newNode.Id} (ExtId={newNode.ExternalId}, MaxLevel={newNode.MaxLevel})");
                         
                         // Add bidirectional connection between new and old entryPoint at level 0
@@ -270,6 +284,7 @@ namespace DBreeze.HNSW
                                 //Console.WriteLine($"[DBREEZE:] Graph.AddItems() - Connection already exists between new EP {newNode.Id} and old EP {oldEntryPoint.Id}");
                             }
                         }
+#endif
                     }
 
                     Count++;
@@ -305,6 +320,12 @@ namespace DBreeze.HNSW
                     bestPeer = KNearestAtLevel(bestPeer, destination, 1, level).Single();
                 }
 
+#if DBREEZE_VECTOR_CYCLES
+                k = Math.Min(k, Count);
+                if (_bucket.DeletedCount == 0)
+                    return KNearestAtLevel(bestPeer, destination, k, 0);
+                return SearchWithDeletions(bestPeer, destination, k, ignoreDeletedNode);
+#else
                 if(!ignoreDeletedNode)
                     return KNearestAtLevel(bestPeer, destination, k, 0);
                 else
@@ -313,7 +334,42 @@ namespace DBreeze.HNSW
                 }
 
                 //System.Diagnostics.Debug.WriteLine($"[DBREEZE:] KNearest END - Found {results.Count} nodes. NodeIds: [{string.Join(", ", results.Select(n => n.Id))}]");
+#endif
             }
+
+#if DBREEZE_VECTOR_CYCLES
+            // At level zero only eligible results set the distance cutoff.
+            // During construction and upper-level navigation all nodes compete.
+            private static List<Node> SearchWithDeletions(Node start, Node destination, int k, bool ignoreDeleted)
+            {
+                IComparer<Node> closer = destination;
+                var results = new BinaryHeap<Node>(new List<Node>(k + 1), closer);
+                var candidates = new BinaryHeap<Node>(new List<Node> { start }, closer.Reverse());
+                var visited = new HashSet<int> { start.Id };
+
+                bool Eligible(Node node) => !node.Deleted ||
+                    (!ignoreDeleted && node.Graph._composer.IsCurrentNode(node));
+
+                if (Eligible(start)) results.Push(start);
+                while (candidates.Count != 0)
+                {
+                    var current = candidates.Pop();
+                    if (results.Count == k && DGt(destination.From(current), destination.From(results.Peek())))
+                        break;
+                    foreach (var next in current.GetConnections(0))
+                    {
+                        if (!visited.Add(next.Id)) continue;
+                        if (results.Count == k && !DLt(destination.From(next), destination.From(results.Peek())))
+                            continue;
+                        candidates.Push(next);
+                        if (!Eligible(next)) continue;
+                        results.Push(next);
+                        if (results.Count > k) results.Pop();
+                    }
+                }
+                return results.Buffer;
+            }
+#endif
 
 
 

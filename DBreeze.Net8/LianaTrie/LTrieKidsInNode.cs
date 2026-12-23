@@ -713,7 +713,8 @@ namespace DBreeze.LianaTrie
             {
                 //In case if we have value then it's a minimum
 
-                ret.Ptr = PtrToValue;
+                // Rows must not share the terminal pointer with the mutable node.
+                ret.Ptr = (byte[])PtrToValue.Clone();
                 ret.Exists = true;
                 ret.ValueKid = true;
                 ret.Val = 256;
@@ -759,7 +760,7 @@ namespace DBreeze.LianaTrie
                 if (!ValueIsEmpty)
                 {
                     //trying to take max kid
-                    ret.Ptr = PtrToValue;
+                    ret.Ptr = (byte[])PtrToValue.Clone();
                     ret.Exists = true;
                     ret.ValueKid = true;
                     ret.Val = 256;
@@ -834,7 +835,7 @@ namespace DBreeze.LianaTrie
                     ret = new LTrieKid();
 
                     //trying to take max kid
-                    ret.Ptr = PtrToValue;
+                    ret.Ptr = (byte[])PtrToValue.Clone();
                     ret.Exists = true;
                     ret.ValueKid = true;
                     ret.Val = 256;
@@ -896,7 +897,7 @@ namespace DBreeze.LianaTrie
                 ret = new LTrieKid();
 
                 //trying to take max kid
-                ret.Ptr = PtrToValue;
+                ret.Ptr = (byte[])PtrToValue.Clone();
                 ret.Exists = true;
                 ret.ValueKid = true;
                 ret.Val = 256;
@@ -977,7 +978,7 @@ namespace DBreeze.LianaTrie
                 ret = new LTrieKid();
 
                 //trying to take max kid
-                ret.Ptr = PtrToValue;
+                ret.Ptr = (byte[])PtrToValue.Clone();
                 ret.Exists = true;
                 ret.ValueKid = true;
                 ret.Val = 256;
@@ -1025,7 +1026,7 @@ namespace DBreeze.LianaTrie
                 ret = new LTrieKid();
 
                 //trying to take max kid
-                ret.Ptr = PtrToValue;
+                ret.Ptr = (byte[])PtrToValue.Clone();
                 ret.Exists = true;
                 ret.ValueKid = true;
                 ret.Val = 256;
@@ -1128,6 +1129,28 @@ namespace DBreeze.LianaTrie
 
             return null;
 
+        }
+
+        // A node link only tells the writer to descend. Its pointer is read
+        // when a generation is loaded, never for a generation already in use.
+        internal bool IsBranch(int kid, out byte[] valuePointer)
+        {
+            valuePointer = null;
+            if (kid == 256)
+            {
+                if (!ValueIsEmpty)
+                    valuePointer = PtrToValue;
+                return false;
+            }
+
+            int slot = (kid + 1) * shift;
+            if (_f[slot] != 1)
+                return false;
+            if (_f[slot + 1] != 1)
+                return true;
+
+            valuePointer = _f.AsSpan(slot + 2, DefaultPointerLength).ToArray();
+            return false;
         }
 
         public bool ContainsKid(int kid)

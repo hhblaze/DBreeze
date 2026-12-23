@@ -17,8 +17,12 @@ namespace DBreeze.DataTypes
     /// <summary>
     /// NestedTable
     /// </summary>
-    public class NestedTable:IDisposable
+    public partial class NestedTable:IDisposable
     {
+        // The modern coordinator retains dirty tables until the end of the
+        // cycle, so collection helpers can close their private handles early.
+        partial void CloseTemporaryHandle();
+
         private NestedTableInternal _tbl = null;
         internal bool _insertAllowed = false;
         internal TransactionReadLifetime ReadLifetime;
@@ -27,6 +31,8 @@ namespace DBreeze.DataTypes
         {
             if (ReadLifetime != null)
                 ReadLifetime.EnsureActive();
+            if (_tbl != null)
+                _tbl.EnsureParentPresent(_insertAllowed);
         }
         private bool _tableExists = false;
         private const int HandleClosedMask = unchecked((int)0x80000000);
@@ -274,17 +280,23 @@ namespace DBreeze.DataTypes
         }
 
         /// <summary>
-        /// <para>After the end of transaction overwrite will be allowed again.</para>
-        /// <para>Concerns overwriting of values, trie search nodes and dataBlocks.</para>
-        /// <para>ref. documentation from [20130412]</para>
+        /// <para>Disables in-place updates of values, trie nodes and dynamic blocks.</para>
+        /// <para>In .NET 8, includes InsertPart and applies to a writable nested table while open
+        /// and until its transaction is disposed.</para>
         /// </summary>
-        /// <param name="isAllowed"></param>
         public void Technical_SetTable_OverwriteIsNotAllowed()
         {
             if (!this._tableExists)
                 return;
 
+#if DBREEZE_BOUND_CONFIGURATION
+            ValidateWriteHandle();
+            _tbl.table.DisableOverwrite(_tbl._masterTrie);
+#else
+            if (_insertAllowed)
+                _tbl.EnsureParentPresent();
             _tbl.table.OverWriteIsAllowed = false;
+#endif
         }
 
         
@@ -312,26 +324,15 @@ namespace DBreeze.DataTypes
         /// <returns>Returns Nested Table where insert was made</returns>
         public NestedTable InsertDictionary<TTableKey, TDictionaryKey, TDictionaryValue>(TTableKey key, Dictionary<TDictionaryKey, TDictionaryValue> value, uint tableIndex,bool withValuesRemove)
         {
-            var subTable = this.GetTable(key, tableIndex);
-
-            if (withValuesRemove)
+            var subTable = GetTable(key, tableIndex);
+            try
             {
-                foreach
-                    (var row in (
-                        from c in subTable.SelectForward<TDictionaryKey, TDictionaryValue>()
-                        where !(from v in value select v.Key).Contains(c.Key)
-                        select c.Key)
-                    )
-                {
-                    subTable.RemoveKey<TDictionaryKey>(row);
-                }
+                subTable.InsertDictionary(value, withValuesRemove);
             }
-
-            foreach (var row in value)
+            finally
             {
-                subTable.Insert(row.Key, row.Value);
+                subTable.CloseTemporaryHandle();
             }
-
             return this;
         }
 
@@ -349,6 +350,24 @@ namespace DBreeze.DataTypes
 
             if (withValuesRemove)
             {
+#if DBREEZE_BOUND_CONFIGURATION
+                // The original projection compared keys with default equality,
+                // even for an input collection using a custom comparer.
+                var comparer = EqualityComparer<TDictionaryKey>.Default;
+                var keys = ReferenceEquals(value.Comparer, comparer)
+                    ? null
+                    : new HashSet<TDictionaryKey>(value.Keys, comparer);
+                List<TDictionaryKey> removed = null;
+                foreach (var row in SelectForward<TDictionaryKey, TDictionaryValue>())
+                {
+                    var key = row.Key;
+                    if (!(keys == null ? value.ContainsKey(key) : keys.Contains(key)))
+                        (removed ??= new List<TDictionaryKey>()).Add(key);
+                }
+                if (removed != null)
+                    foreach (var key in removed)
+                        RemoveKey(key);
+#else
                 foreach
                     (var row in (
                         from c in this.SelectForward<TDictionaryKey, TDictionaryValue>()
@@ -358,6 +377,7 @@ namespace DBreeze.DataTypes
                 {
                     this.RemoveKey<TDictionaryKey>(row);
                 }
+#endif
             }
 
             foreach (var row in value)
@@ -379,12 +399,15 @@ namespace DBreeze.DataTypes
         /// <returns></returns>
         public Dictionary<TDictionaryKey, TDictionaryValue> SelectDictionary<TTableKey, TDictionaryKey, TDictionaryValue>(TTableKey key, uint tableIndex)
         {
-            Dictionary<TDictionaryKey, TDictionaryValue> output = new Dictionary<TDictionaryKey, TDictionaryValue>();
-            foreach (var row in this.GetTable<TTableKey>(key, tableIndex).SelectForward<TDictionaryKey, TDictionaryValue>())
+            var subTable = GetTable(key, tableIndex);
+            try
             {
-                output.Add(row.Key, row.Value);
+                return subTable.SelectDictionary<TDictionaryKey, TDictionaryValue>();
             }
-            return output;
+            finally
+            {
+                subTable.CloseTemporaryHandle();
+            }
         }
 
         /// <summary>
@@ -422,26 +445,15 @@ namespace DBreeze.DataTypes
         /// <returns>Returns Nested Table where insert was made</returns>
         public NestedTable InsertHashSet<TTableKey, THashSetKey>(TTableKey key, HashSet<THashSetKey> value, uint tableIndex, bool withValuesRemove)
         {
-            var subTable = this.GetTable(key, tableIndex);
-
-            if (withValuesRemove)
+            var subTable = GetTable(key, tableIndex);
+            try
             {
-                foreach
-                    (var row in (
-                        from c in subTable.SelectForward<THashSetKey, byte[]>()
-                        where !(from v in value select v).Contains(c.Key)
-                        select c.Key)
-                    )
-                {
-                    subTable.RemoveKey<THashSetKey>(row);
-                }
+                subTable.InsertHashSet(value, withValuesRemove);
             }
-
-            foreach (var row in value)
+            finally
             {
-                subTable.Insert<THashSetKey, byte[]>(row, null);
+                subTable.CloseTemporaryHandle();
             }
-
             return this;
         }
 
@@ -457,6 +469,24 @@ namespace DBreeze.DataTypes
             
             if (withValuesRemove)
             {
+#if DBREEZE_BOUND_CONFIGURATION
+                // The original projection compared keys with default equality,
+                // even for an input collection using a custom comparer.
+                var comparer = EqualityComparer<THashSetKey>.Default;
+                var keys = ReferenceEquals(value.Comparer, comparer)
+                    ? null
+                    : new HashSet<THashSetKey>(value, comparer);
+                List<THashSetKey> removed = null;
+                foreach (var row in SelectForward<THashSetKey, byte[]>())
+                {
+                    var key = row.Key;
+                    if (!(keys == null ? value.Contains(key) : keys.Contains(key)))
+                        (removed ??= new List<THashSetKey>()).Add(key);
+                }
+                if (removed != null)
+                    foreach (var key in removed)
+                        RemoveKey(key);
+#else
                 foreach
                     (var row in (
                         from c in this.SelectForward<THashSetKey, byte[]>()
@@ -466,6 +496,7 @@ namespace DBreeze.DataTypes
                 {
                     this.RemoveKey<THashSetKey>(row);
                 }
+#endif
             }
 
             foreach (var row in value)
@@ -487,12 +518,15 @@ namespace DBreeze.DataTypes
         /// <returns>HashSet</returns>
         public HashSet<THashSetKey> SelectHashSet<TTableKey, THashSetKey>(TTableKey key, uint tableIndex)
         {
-            HashSet<THashSetKey> output = new HashSet<THashSetKey>();
-            foreach (var row in this.GetTable<TTableKey>(key, tableIndex).SelectForward<THashSetKey, byte[]>())
+            var subTable = GetTable(key, tableIndex);
+            try
             {
-                output.Add(row.Key);
+                return subTable.SelectHashSet<THashSetKey>();
             }
-            return output;
+            finally
+            {
+                subTable.CloseTemporaryHandle();
+            }
         }
 
         /// <summary>
@@ -583,7 +617,11 @@ namespace DBreeze.DataTypes
             byte[] btValue = DataTypesConvertor.ConvertValue<TValue>(value);
 
             long valueStartPtr = 0;
+#if DBREEZE_BOUND_CONFIGURATION
+            refToInsertedValue = _tbl.table.AddPartially(ref btKey, ref btValue, startIndex, out valueStartPtr, out WasUpdated);
+#else
             refToInsertedValue = _tbl.table.AddPartially(ref btKey, ref btValue, startIndex, out valueStartPtr);
+#endif
             CompleteWriteEpoch(modificationThreadId);
 
             if (refToInsertedValue != null)
@@ -645,10 +683,8 @@ namespace DBreeze.DataTypes
             LTrieRow row = null;
             if (useCache)
             {
-                if (readRootNode == null)
-                    readRootNode = new LTrieRootNode(_tbl.table);
-
-                row = readRootNode.GetKeyReadOnly(btKey, this._valuesLazyLoadingIsOn);
+                var root = LTrieRootNode.GetNestedReadRoot(_tbl.table, ref readRootNode);
+                row = root.GetKeyReadOnly(btKey, this._valuesLazyLoadingIsOn);
             }
             else
                 row = _tbl.table.GetKey(btKey, useCache, this._valuesLazyLoadingIsOn);
@@ -682,29 +718,21 @@ namespace DBreeze.DataTypes
                 return new Row<TKey, TValue>(null, null, false, ReadLifetime);
 
             if (refToInsertedValue == null)
-            {
                 return new Row<TKey, TValue>(null, null, false, ReadLifetime);
-            }
-            else
-            {
-                EnsureReadLifetime();
-                //Bringing refToInsertedValue to the pointer size of the table
-                refToInsertedValue = refToInsertedValue.RemoveLeadingElement(0).EnlargeByteArray_BigEndian(_tbl._masterTrie.Storage.TrieSettings.POINTER_LENGTH);
-            }
 
+            EnsureReadLifetime();
 #if NET35 || NETr40
                 bool useCache = (_tbl._masterTrie.NestedTablesCoordinator.ModificationThreadId != System.Threading.Thread.CurrentThread.ManagedThreadId);
 #else
             bool useCache = (_tbl._masterTrie.NestedTablesCoordinator.ModificationThreadId != Environment.CurrentManagedThreadId);
 #endif
 
+            LTrieRow ltr = LTrieRootNode.ReadNestedDirect(_tbl.table, refToInsertedValue,
+                _tbl._masterTrie.Storage.TrieSettings.POINTER_LENGTH, useCache, _valuesLazyLoadingIsOn);
+            if (ltr == null)
+                return new Row<TKey, TValue>(null, null, false, ReadLifetime);
 
-            LTrieRow ltr = new LTrieRow(((useCache) ? _tbl.table.rn : new LTrieRootNode(_tbl.table)));
-            ltr.Key = _tbl.table.Cache.ReadKey(useCache, refToInsertedValue);
-            ltr.LinkToValue = refToInsertedValue;
-
-            Row<TKey, TValue> rw =new Row<TKey, TValue>(ltr, _tbl._masterTrie, useCache, ReadLifetime);
-            
+            Row<TKey, TValue> rw = new Row<TKey, TValue>(ltr, _tbl._masterTrie, useCache, ReadLifetime);
             rw.nestedTable = this;
 
             return rw;

@@ -29,6 +29,57 @@ namespace DBreeze.HNSW
     /// </remarks>
     internal static class CosineDistance
     {
+        // A batch must be checked before its first replacement. Check whole SIMD
+        // lanes at once and use the scalar path for short arrays and the tail.
+        internal static bool AllFinite<T>(T[] vector) where T : unmanaged, IFloatingPointIeee754<T>
+        {
+            int i = 0;
+            if (Vector.IsHardwareAccelerated && vector.Length >= Vector<T>.Count)
+            {
+                var limit = new Vector<T>(T.PositiveInfinity);
+                for (; i <= vector.Length - Vector<T>.Count; i += Vector<T>.Count)
+                {
+                    if (!Vector.LessThanAll(Vector.Abs(new Vector<T>(vector, i)), limit))
+                        return false;
+                }
+            }
+            for (; i < vector.Length; i++)
+                if (!T.IsFinite(vector[i])) return false;
+            return true;
+        }
+
+        // Only used when ordinary norm arithmetic is out of range. Dividing by
+        // the peak first preserves direction even when the norm exceeds T.MaxValue.
+        private static T[] NormalizeScaled<T>(T[] vector) where T : unmanaged, IFloatingPointIeee754<T>
+        {
+            double peak = 0;
+            foreach (T value in vector)
+                peak = Math.Max(peak, Math.Abs(double.CreateTruncating(value)));
+            if (peak == 0) return (T[])vector.Clone();
+
+            double sum = 0;
+            foreach (T value in vector)
+            {
+                double scaled = double.CreateTruncating(value) / peak;
+                sum += scaled * scaled;
+            }
+            double norm = Math.Sqrt(sum);
+            var result = new T[vector.Length];
+            for (int i = 0; i < vector.Length; i++)
+                result[i] = T.CreateTruncating((double.CreateTruncating(vector[i]) / peak) / norm);
+            return result;
+        }
+
+        // Old records and external loaders can still supply invalid coordinates.
+        // Never feed an unordered distance into the neighbor queue or its cache.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static T CheckedDistance<T>(T result) where T : IFloatingPointIeee754<T>
+        {
+            if (!T.IsFinite(result))
+                throw new System.IO.InvalidDataException("Non-finite HNSW distance. Check stored or external coordinates.");
+            return result;
+        }
+
         public static bool IsHardwareAccelerated()
         {
             return Vector.IsHardwareAccelerated;
@@ -55,7 +106,7 @@ namespace DBreeze.HNSW
                 dot += u[i] * v[i];
             }
 
-            return 1 - dot;
+            return CheckedDistance(1 - dot);
         }
 
         public static double DistanceForUnitsSimple(double[] u, double[] v)
@@ -71,7 +122,7 @@ namespace DBreeze.HNSW
                 dot += u[i] * v[i];
             }
 
-            return 1 - dot;
+            return CheckedDistance(1 - dot);
         }
 
         ///// <summary>
@@ -163,24 +214,28 @@ namespace DBreeze.HNSW
         
         public static float DistanceForUnits(float[] u, float[] v) // Cosine distance
         {            
-            return 1.0f - DotProduct(u, v); // Makes closest vectors tending to 0, farthest tending to 2
+            return CheckedDistance(1.0f - DotProduct(u, v));
         }
 
 
+        // The graph owns its normalized buffers. MSE replaces them with decoded
+        // centroids between batches and must never write through to the caller.
         public static float[] NormalizeVector(float[] vector)
         {
             float magnitude = (float)Math.Sqrt(DotProduct(vector, vector));
+            if (!float.IsFinite(magnitude)) return NormalizeScaled(vector);
 
             if (magnitude < 1e-10) 
             {
-                return vector; 
+                return (float[])vector.Clone();
             }
+            var result = new float[vector.Length];
             for (int j = 0; j < vector.Length; j++)
             {
-                vector[j] /= magnitude;
+                result[j] = vector[j] / magnitude;
             }
 
-            return vector;
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -202,11 +257,13 @@ namespace DBreeze.HNSW
         public static float[] NormalizeSimple(float[] vector)
         {
             float normFactor = 1 / Magnitude(vector);
+            if (!float.IsFinite(normFactor) || normFactor == 0) return NormalizeScaled(vector);
+            var result = new float[vector.Length];
             for (int i = 0; i < vector.Length; ++i)
             {
-                vector[i] *= normFactor;
+                result[i] = vector[i] * normFactor;
             }
-            return vector;
+            return result;
         }
 
       
@@ -334,7 +391,7 @@ namespace DBreeze.HNSW
 
         public static double DistanceForUnits(double[] u, double[] v) //Cosine
         {
-            return 1.0 - DotProduct( u,  v); //makes closest vectors tending to 0, farthest tending to 2        
+            return CheckedDistance(1.0 - DotProduct(u, v));
         }
 
         /// <summary>
@@ -345,16 +402,18 @@ namespace DBreeze.HNSW
         public static double[] NormalizeVector(double[] vector)
         {
             double magnitude = Math.Sqrt(DotProduct(vector, vector));
+            if (!double.IsFinite(magnitude)) return NormalizeScaled(vector);
             if (magnitude < 1e-10) // Or your chosen small tolerance
             {
-                return vector; //Avoid 0 division; return original vector
+                return (double[])vector.Clone(); //Avoid 0 division; return original vector
             }
+            var result = new double[vector.Length];
             for (int j = 0; j < vector.Length; j++)
             {
-                vector[j] /= magnitude;
+                result[j] = vector[j] / magnitude;
             }
 
-            return vector;
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -372,11 +431,13 @@ namespace DBreeze.HNSW
         public static double[] NormalizeSimple(double[] vector)
         {
             double normFactor = 1 / Magnitude(vector);
+            if (!double.IsFinite(normFactor) || normFactor == 0) return NormalizeScaled(vector);
+            var result = new double[vector.Length];
             for (int i = 0; i < vector.Length; ++i)
             {
-                vector[i] *= normFactor;
+                result[i] = vector[i] * normFactor;
             }
-            return vector;
+            return result;
         }
 
         //[MethodImpl(MethodImplOptions.AggressiveInlining)]

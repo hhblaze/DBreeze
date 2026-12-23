@@ -46,6 +46,24 @@ namespace DBreeze.LianaTrie
 
         }
 
+        internal static LTrieRootNode GetNestedReadRoot(LTrie tree, ref LTrieRootNode cached)
+        {
+            if (cached == null)
+                cached = new LTrieRootNode(tree);
+            return cached;
+        }
+
+        // Preserve the key-only nested lookup on legacy targets.
+        internal static LTrieRow ReadNestedDirect(LTrie tree, byte[] link, ushort pointerLength,
+            bool useCache, bool lazy)
+        {
+            byte[] pointer = link.RemoveLeadingElement(0).EnlargeByteArray_BigEndian(pointerLength);
+            LTrieRow row = new LTrieRow(useCache ? tree.rn : new LTrieRootNode(tree));
+            row.Key = tree.Cache.ReadKey(useCache, pointer);
+            row.LinkToValue = pointer;
+            return row;
+        }
+
         private void ReadRootNode()
         {            
             me = this.Tree.Cache.RootNodeRead();

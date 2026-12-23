@@ -56,6 +56,10 @@ namespace DBreeze.Storage
 
         Backup.BackupFileNamesParser BackupFNP = new Backup.BackupFileNamesParser();
 
+#if DBREEZE_BOUND_CONFIGURATION
+        private int _restoring;
+#endif
+
         public BackupRestorer()
         {
         }
@@ -65,9 +69,23 @@ namespace DBreeze.Storage
         /// </summary>
         public void StartRestoration()
         {
-            if (String.IsNullOrEmpty(DataBaseFolder))
+#if DBREEZE_BOUND_CONFIGURATION
+            // Streams and copy buffers belong to this restorer. A nested call
+            // from OnRestore must never close handles owned by the outer call.
+            if (System.Threading.Interlocked.CompareExchange(ref _restoring, 1, 0) != 0)
+                throw new InvalidOperationException("This backup restorer is already running.");
+            try { RestoreCore(); }
+            finally { System.Threading.Volatile.Write(ref _restoring, 0); }
+        }
+
+        private void RestoreCore()
+        {
+#endif
+            string destination = DataBaseFolder;
+            string archive = BackupFolder;
+            if (String.IsNullOrEmpty(destination))
                 throw new ArgumentNullException("DataBaseFolder");
-            if (String.IsNullOrEmpty(BackupFolder))
+            if (String.IsNullOrEmpty(archive))
                 throw new ArgumentNullException("BackupFolder");
 
             try
@@ -75,8 +93,19 @@ namespace DBreeze.Storage
                 CloseHandles();
                 ds.Clear();
 
-                DirectoryInfo diDB = new DirectoryInfo(DataBaseFolder);
-                DirectoryInfo diBP = new DirectoryInfo(BackupFolder);
+#if DBREEZE_BOUND_CONFIGURATION
+                if (!Path.IsPathFullyQualified(destination) || !Path.IsPathFullyQualified(archive))
+                {
+                    string cwd = Environment.CurrentDirectory;
+                    destination = Path.GetFullPath(destination, cwd);
+                    archive = Path.GetFullPath(archive, cwd);
+                }
+#endif
+                DirectoryInfo diDB = new DirectoryInfo(destination);
+                DirectoryInfo diBP = new DirectoryInfo(archive);
+#if DBREEZE_BOUND_CONFIGURATION
+                destination = diDB.FullName;
+#endif
 
                 if (!diDB.Exists)
                     diDB.Create();
@@ -128,7 +157,10 @@ namespace DBreeze.Storage
                             if ((long)packageSize > bfs.Length - bfs.Position)
                                 throw new InvalidDataException("Incomplete incremental backup record.");
 
-                            ApplyPackage(bfs, (int)packageSize);
+#if !DBREEZE_BOUND_CONFIGURATION
+                            destination = DataBaseFolder;
+#endif
+                            ApplyPackage(bfs, (int)packageSize, destination);
                             processed += 4L + packageSize;
                             readinessInProcent = (int)((double)processed * 100.0 / totalBackupFileLength);
 
@@ -180,7 +212,7 @@ namespace DBreeze.Storage
             }
         }
 
-        private FileStream GetFileStream(string fileName)
+        private FileStream GetFileStream(string fileName, string destination)
         {
             FileStream fsret = null;
 
@@ -192,7 +224,7 @@ namespace DBreeze.Storage
                 else if (tableName.EndsWith(".rol"))
                     tableName = tableName.Substring(0, tableName.Length - 4);
 
-                string tablePath = Path.Combine(DataBaseFolder, tableName);
+                string tablePath = Path.Combine(destination, tableName);
                 AddStreamIfMissing(tableName, tablePath);
                 AddStreamIfMissing(tableName + ".rol", tablePath + ".rol");
                 AddStreamIfMissing(tableName + ".rhp", tablePath + ".rhp");
@@ -213,7 +245,7 @@ namespace DBreeze.Storage
             }
         }
 
-        private void ApplyPackage(Stream backupStream, int packageSize)
+        private void ApplyPackage(Stream backupStream, int packageSize, string destination)
         {
             ReadExactly(backupStream, _recordHeaderBuffer, 0, _recordHeaderBuffer.Length);
             ulong fileNumber = ReadUInt64BigEndian(_recordHeaderBuffer, 0);
@@ -238,7 +270,7 @@ namespace DBreeze.Storage
                         throw new InvalidDataException("Backup write range overflows the target file.");
 
                     string streamName = type == 0 ? filename : type == 1 ? filename + ".rol" : filename + ".rhp";
-                    FileStream target = GetFileStream(streamName);
+                    FileStream target = GetFileStream(streamName, destination);
                     target.Position = targetOffset;
                     CopyExactly(backupStream, target, payloadLength);
                     break;
@@ -249,7 +281,7 @@ namespace DBreeze.Storage
 
                     string recreatedName = type == 3 ? filename : filename + ".rol";
                     CloseHandle(recreatedName);
-                    string recreatedPath = Path.Combine(DataBaseFolder, recreatedName);
+                    string recreatedPath = Path.Combine(destination, recreatedName);
                     File.Delete(recreatedPath);
                     ds[recreatedName] = new FileStream(recreatedPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                     break;
@@ -257,7 +289,7 @@ namespace DBreeze.Storage
                     if (packageSize != 9)
                         throw new InvalidDataException("Backup delete record has an invalid size.");
 
-                    string tablePath = Path.Combine(DataBaseFolder, filename);
+                    string tablePath = Path.Combine(destination, filename);
                     CloseHandle(filename);
                     CloseHandle(filename + ".rol");
                     CloseHandle(filename + ".rhp");

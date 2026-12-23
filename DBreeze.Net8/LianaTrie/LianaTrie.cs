@@ -37,18 +37,37 @@ namespace DBreeze.LianaTrie
         internal LTrieWriteCache Cache = null;
         internal CommittedReadNodeTableCache CommittedReadNodeCache = null;
 
-        //Indicates that table is operatable
-        private bool TableIsOperable = true;
+        private enum WriteState : byte
+        {
+            Writable,
+            Preparing,
+            Prepared,
+            Finalizing,
+            Unavailable
+        }
+
+        // A table has one writer. Readers remain operable during both commit phases.
+        private WriteState _writeState;
         //Locker
         //private object lock_TableIsOperatable = new object();
 
         //string rollBackFileName = String.Empty;
 
-        /// <summary>
-        /// Identifies that after Saving0generationNode was made no changes (Add,Remove etc)
-        /// Used via TableIsModified
-        /// </summary>
-        internal bool TableIsModified = false;
+        // A data block write needs commit/rollback but does not change any
+        // key. An index edit (including Flush) takes precedence until then.
+        private enum Changes : byte { None, Blocks, Tree }
+        private Changes _changes;
+        internal bool TableIsModified
+        {
+            get => _changes != Changes.None;
+            set => _changes = value ? Changes.Tree : Changes.None;
+        }
+        internal bool IndexTreeIsModified => _changes == Changes.Tree;
+
+        internal void MarkBlockWrite()
+        {
+            if (_changes == Changes.None) _changes = Changes.Blocks;
+        }
 
         bool GenerationMapSaved = true;
 
@@ -58,6 +77,8 @@ namespace DBreeze.LianaTrie
         /// </summary>
         private static long _tableVersion = DateTime.UtcNow.Ticks;
         long _DtTableFixed = NextTableVersion();
+
+        internal bool IsCurrentReadVersion(long version) => System.Threading.Volatile.Read(ref _DtTableFixed) == version;
 
         private static long NextTableVersion()
         {
@@ -75,6 +96,29 @@ namespace DBreeze.LianaTrie
         /// Flag can be setup only via nested table or transaction
         /// </summary>
         internal bool OverWriteIsAllowed = true;
+        private bool _restoreOverwriteAfterTransaction;
+        // Allow closed nested trees to be collected before the writer itself ends.
+        private List<WeakReference<LTrie>> _nestedOverwriteRestrictions;
+
+        internal void DisableOverwrite(LTrie owner = null)
+        {
+            CheckTableCanBeModified();
+            if (!OverWriteIsAllowed)
+                return;
+
+            owner ??= this;
+            if (owner._modificationThreadId != -1)
+            {
+                if (owner == this)
+                    _restoreOverwriteAfterTransaction = true;
+                else
+                {
+                    owner._nestedOverwriteRestrictions ??= new List<WeakReference<LTrie>>();
+                    owner._nestedOverwriteRestrictions.Add(new WeakReference<LTrie>(this));
+                }
+            }
+            OverWriteIsAllowed = false;
+        }
 
         ///// <summary>
         ///// When it's on iterators, Select and SelectDirect return Row with the key and a pointer to the value.
@@ -97,26 +141,27 @@ namespace DBreeze.LianaTrie
                 //Will instantiate also RollerBack
                 Cache = new LTrieWriteCache(this);
 
-                CommittedReadNodeCache = CommittedReadNodeCacheRegistry.Attach(this);
-
-                //If first reading or writing of root node fails also bring to exception
+                // Register a cache only after the root was read successfully.
                 rn = new LTrieRootNode(this);
+                CommittedReadNodeCache = CommittedReadNodeCacheRegistry.Attach(this);
 
                 //rollBackFileName = Cache.RollBackFileName;
             }
             catch (Exception ex)
             {
                 //lock (lock_TableIsOperatable)
-                TableIsOperable = false;
+                _writeState = WriteState.Unavailable;
 
                  throw new Exception(String.Format("LTrie init failed: {0}; Exception: {1}", this.TableName, ex.ToString()));
             }
            
         }
 
-        public void Dispose()
+        public void Dispose() => DisposeCore(reportRemoteFailure: false);
+
+        internal void DisposeCore(bool reportRemoteFailure)
         {
-            TableIsOperable = false;
+            _writeState = WriteState.Unavailable;
 
             if (CommittedReadNodeCache != null)
             {
@@ -132,18 +177,14 @@ namespace DBreeze.LianaTrie
                 {
                     Storage.Table_Dispose();
                 }
-                catch
+                catch when (!reportRemoteFailure || Storage is not StorageLayer { IsLocal: false })
                 {
-                    //throw ex;
+                    // Public Dispose historically performs best-effort cleanup.
                 }
-
-                try
+                finally
                 {
-                    Cache.Dispose();
-                }
-                catch
-                {
-
+                    try { Cache.Dispose(); }
+                    catch { }
                 }
             }
         }
@@ -157,15 +198,32 @@ namespace DBreeze.LianaTrie
         {
 
 
-            if (!TableIsOperable)
+            if (_writeState == WriteState.Unavailable)
                 throw new TableNotOperableException(this.TableName);                
             
+        }
+
+        internal void CheckTableCanBeModified()
+        {
+            CheckWriteState();
+            // An unchanged child might not have prepared a root, but it shares the
+            // prepared storage of the master table.
+            if (Storage is NestedTableStorage { Owner: { } owner })
+                owner._masterTrie.CheckWriteState();
+        }
+
+        private void CheckWriteState()
+        {
+            if (_writeState == WriteState.Writable)
+                return;
+            CheckTableIsOperable();
+            throw new InvalidOperationException("The table is preparing or finalizing a transactional commit. Table: " + TableName);
         }
 
         public void Commit()
         {
             //Only available for Writing root
-            this.CheckTableIsOperable();
+            this.CheckTableCanBeModified();
 
             this.NestedTablesCoordinator.ModificationThreadId = -1;
 
@@ -189,9 +247,16 @@ namespace DBreeze.LianaTrie
                 GenerationMapSaved = true;
                 DtTableFixed = NextTableVersion();
             }
-            catch
+            catch (Exception ex)
             {
-                //Trying Rollback
+                // A failed reply can follow a durable remote commit. Recovery
+                // must consult the server's marker before replaying undo data.
+                if (Storage is StorageLayer { CommitOutcomeUnknown: true })
+                {
+                    _writeState = WriteState.Unavailable;
+                    throw new TableNotOperableException(
+                        "Remote commit outcome unknown. Reopen the database before continuing. Table: " + TableName, ex);
+                }
                 this.RollBack();
                 
                 throw;
@@ -208,6 +273,7 @@ namespace DBreeze.LianaTrie
         public void RollBack()
         {
             this.CheckTableIsOperable();
+            CheckRollbackAllowed();
 
             this.NestedTablesCoordinator.ModificationThreadId = -1;
 
@@ -221,14 +287,21 @@ namespace DBreeze.LianaTrie
                     if (!TableIsModified)
                         return;
 
-                    /*Support nested tables*/
-                    this.NestedTablesCoordinator.Rollback();
-                    /***********************/
+                    // Child roots share this storage. Restore it before reading any
+                    // parent value or reloading a previously overwritten nested root.
+                    if (_writeState is WriteState.Preparing or WriteState.Prepared)
+                    {
+                        rn.TransactionalRollBack();
+                        NestedTablesCoordinator.TransactionalRollback(rn);
+                        _writeState = WriteState.Writable;
+                    }
+                    else
+                    {
+                        rn.RollBack();
+                        NestedTablesCoordinator.Rollback(rn);
+                    }
 
-                    //Only available for Writing root
-                    rn.RollBack();
-
-                    this.NestedTablesCoordinator.CommitCycleFinished();
+                    NestedTablesCoordinator.CommitCycleFinished();
 
                     TableIsModified = false;
                     GenerationMapSaved = true;
@@ -237,13 +310,37 @@ namespace DBreeze.LianaTrie
             }
             catch (Exception ex)
             {
-                TableIsOperable = false;
+                _writeState = WriteState.Unavailable;
                 throw new TableNotOperableException(this.TableName,ex);                                
             }
             
         }
 
-        //object lock_nestedTblAccess = new object();
+        // A nested root must fit entirely in the parent value. Check in wide
+        // arithmetic before opening a writer or converting the byte offset.
+        internal static bool TryGetNestedTableOffset(uint tableIndex, out uint offset,
+            ushort rootSize = TrieSettings.DefaultRootSize)
+        {
+            ulong start = (ulong)tableIndex * rootSize;
+            if (start + rootSize > Int32.MaxValue)
+            {
+                offset = 0;
+                return false;
+            }
+            offset = (uint)start;
+            return true;
+        }
+
+        internal static ArgumentOutOfRangeException InvalidNestedTableIndex(uint tableIndex) =>
+            new ArgumentOutOfRangeException(nameof(tableIndex), tableIndex,
+                "The entire nested table root must fit in the parent value.");
+
+        internal static void ValidateNestedTableWriteKey(byte[] key)
+        {
+            if (key == null)
+                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_CANT_BE_NULL);
+            LTrieRootNode.ValidateKeyLength(key);
+        }
 
         /// <summary>
         /// 
@@ -262,7 +359,49 @@ namespace DBreeze.LianaTrie
 
         internal NestedTable GetTable(LTrieRow row, ref byte[] btKey, uint tableIndex, LTrie masterTrie, bool insertTable, bool useCache, NestedTableInternal parentNestedTable)
         {
-            //Console.WriteLine(useCache.ToString() + " " +  System.Threading.Thread.CurrentThread.ManagedThreadId.ToString());
+            if (insertTable)
+                CheckTableCanBeModified();
+
+            ushort rootSize = Storage.TrieSettings.ROOT_SIZE;
+            if (!TryGetNestedTableOffset(tableIndex, out uint offset, rootSize))
+            {
+                if (insertTable)
+                    throw InvalidNestedTableIndex(tableIndex);
+                return new NestedTable(null, false, false);
+            }
+
+            // Direct callers also need validation outside the local rollback region.
+            if (insertTable)
+                ValidateNestedTableWriteKey(btKey);
+            else if (btKey == null)
+                return new NestedTable(null, false, false);
+
+            // Row.GetTable uses the public overload. Preserve the same parent
+            // chain as NestedTable.GetTable, including for a reader opened first.
+            if (parentNestedTable == null && Storage is NestedTableStorage nested)
+            {
+                parentNestedTable = nested.Owner;
+                parentNestedTable?.EnsureParentPresent(insertTable);
+                if (insertTable)
+                {
+                    var current = GetKey(ref btKey, null, true);
+                    if (!current.Exists || !current.CheckedRecordPointer.AsSpan().SequenceEqual(row.CheckedRecordPointer))
+                        throw new InvalidOperationException("The parent row has changed. Select it again before opening a nested table.");
+                    row = current;
+                }
+            }
+
+            masterTrie ??= this;
+            int masterWidth = masterTrie.Cache.DefaultPointerLen;
+            byte[] root = null;
+            // Reject mixed legacy roots before changing writer state. Reuse this
+            // read for the lookup and leave any previous edits in the draft.
+            if (masterWidth != NestedTableStorage.PointerLength && row.Exists)
+            {
+                root = row.GetPartialValue(offset, rootSize, useCache);
+                if (root?.Length == rootSize)
+                    NestedTableStorage.CheckRootWidth(root, masterWidth);
+            }
 
             try
             {
@@ -288,124 +427,57 @@ namespace DBreeze.LianaTrie
                 }
 
 
-                if (masterTrie == null)
-                    masterTrie = this;
-
-                NestedTableInternal dit = null; //this one we will return
-
-                byte[] fullValuePointer = null;
-
                 if (insertTable)
-                    TableIsModified = true; //flag will permit commit and rollback
+                    TableIsModified = true;
 
-
-
-                byte[] val = null;
-
-                long Id_RootStart = 0;
-
-                if (row.Exists)
+                if (masterWidth == NestedTableStorage.PointerLength && row.Exists)
+                    root = row.GetPartialValue(offset, rootSize, useCache);
+                long rootStart;
+                byte[] fullValuePointer;
+                bool expanding = root == null || root.Length < rootSize;
+                if (expanding)
                 {
+                    if (!insertTable)
+                        return new NestedTable(null, false, false);
 
-                    val = row.GetPartialValue(tableIndex * this.Storage.TrieSettings.ROOT_SIZE, this.Storage.TrieSettings.ROOT_SIZE, useCache);
-
-                    if (val == null || val.Length < this.Storage.TrieSettings.ROOT_SIZE)
-                    {
-                        //For Readers, which couldn't allocate table, we return empty DbInTable
-                        if (!insertTable)
-                        {
-                            return new NestedTable(null, false, false);
-                        }
-
-                        //Here can appear only WRITERS, which couldn't allocate table
-
-                        byte[] btValue = new byte[this.Storage.TrieSettings.ROOT_SIZE];
-
-                        long valueStartPointer = 0;
-
-                        fullValuePointer = this.AddPartially(ref btKey, ref btValue, tableIndex * this.Storage.TrieSettings.ROOT_SIZE, out valueStartPointer);
-
-                        Id_RootStart = valueStartPointer + (tableIndex * this.Storage.TrieSettings.ROOT_SIZE);
-
-                        lock (this.NestedTablesCoordinator.lock_nestedTblAccess)
-                        {
-                            dit = new DataTypes.NestedTableInternal(true, masterTrie, Id_RootStart, (tableIndex * this.Storage.TrieSettings.ROOT_SIZE), false, parentNestedTable, ref btKey);
-                            this.NestedTablesCoordinator.AddNestedTable(ref btKey, fullValuePointer.DynamicLength_To_UInt64_BigEndian(), Id_RootStart, dit);
-
-                            //if (!insertTable)
-                            //{
-                                //If we open the table for read, we increase read value
-                                dit.quantityOpenReads++;
-                            //}
-                        }
-
-                    }
-                    else
-                    {
-                        //then we must open/create DbInTable
-
-                        Id_RootStart = row.ValueStartPointer + (tableIndex * this.Storage.TrieSettings.ROOT_SIZE);
-                        fullValuePointer = row.LinkToValue;
-
-
-                        lock (this.NestedTablesCoordinator.lock_nestedTblAccess)
-                        {
-                            dit = this.NestedTablesCoordinator.GetTable(ref btKey, Id_RootStart);
-
-                            if (dit == null)
-                            {
-                                dit = new DataTypes.NestedTableInternal(true, masterTrie, Id_RootStart, (tableIndex * this.Storage.TrieSettings.ROOT_SIZE), useCache, parentNestedTable, ref btKey);
-                                this.NestedTablesCoordinator.AddNestedTable(ref btKey, fullValuePointer.DynamicLength_To_UInt64_BigEndian(), Id_RootStart, dit);
-                            }                           
-
-                            //if (!insertTable)
-                            //{
-                                //If we open the table for read, we increase read value
-                                dit.quantityOpenReads++;
-                            //}
-                        }
-
-                    }
+                    byte[] emptyRoot = new byte[rootSize];
+                    fullValuePointer = AddPartially(ref btKey, ref emptyRoot, offset, out long valueStart);
+                    rootStart = valueStart + offset;
+                    useCache = false;
                 }
                 else
                 {
-                    //Every new row with DbInTable starts from here
-
-                    //Here can appear only WRITERS, which couldn't allocate table
-
-                    //creating space for the root
-                    byte[] btValue = new byte[this.Storage.TrieSettings.ROOT_SIZE];
-                    //adding empty root to the place
-                    long valueStartPointer = 0;
-
-                    fullValuePointer = this.AddPartially(ref btKey, ref btValue, tableIndex * this.Storage.TrieSettings.ROOT_SIZE, out valueStartPointer);
-
-                    Id_RootStart = valueStartPointer + (tableIndex * this.Storage.TrieSettings.ROOT_SIZE);
-
-                    lock (this.NestedTablesCoordinator.lock_nestedTblAccess)
-                    {
-                        dit = new DataTypes.NestedTableInternal(true, masterTrie, Id_RootStart, (tableIndex * this.Storage.TrieSettings.ROOT_SIZE), false, parentNestedTable, ref btKey);
-                        this.NestedTablesCoordinator.AddNestedTable(ref btKey, fullValuePointer.DynamicLength_To_UInt64_BigEndian(), Id_RootStart, dit);
-
-                        //if (!insertTable)
-                        //{
-                            //If we open the table for read, we increase read value
-                            dit.quantityOpenReads++;
-                        //}
-                    }
+                    fullValuePointer = row.CheckedRecordPointer;
+                    rootStart = row.ValueStartPointer + offset;
                 }
 
-                //Console.WriteLine("Creating NestedTable " + btKey.ToBytesString(""));
+                ulong valueAddress = fullValuePointer.DynamicLength_To_UInt64_BigEndian();
+                NestedTableInternal dit;
+                lock (NestedTablesCoordinator.lock_nestedTblAccess)
+                {
+                    // Extending an existing value can move a previously opened slot.
+                    // Return the same child that the coordinator will commit.
+                    dit = NestedTablesCoordinator.GetTable(btKey, valueAddress, rootStart, insertTable, offset, rootSize, !insertTable && useCache);
+                    if (dit == null)
+                    {
+                        dit = new NestedTableInternal(true, masterTrie, rootStart, offset, useCache, parentNestedTable, ref btKey);
+                        dit.BindSlot(System.Threading.Volatile.Read(ref _DtTableFixed), expanding);
+                        NestedTablesCoordinator.AddNestedTable(ref btKey, valueAddress, rootStart, dit, offset, rootSize,
+                            expanding && row.Exists ? row : null, !insertTable && useCache);
+                    }
+                    dit.quantityOpenReads++;
+                }
 
-                //this.NestedTablesCoordinator.AddNestedTable(ref btKey, fullValuePointer.DynamicLength_To_UInt64_BigEndian(), Id_RootStart, dit);
-
-
+                dit.RetainAncestorHandles();
                 return new NestedTable(dit, insertTable, true);
                 
             }
             catch
             {
-                this.RollBack();
+                if (_writeState == WriteState.Writable &&
+                    (Storage is not NestedTableStorage { Owner: { } owner } ||
+                        owner._masterTrie._writeState == WriteState.Writable))
+                    RollBack();
                 //Cascade
                 throw;
             }
@@ -414,7 +486,7 @@ namespace DBreeze.LianaTrie
 
         public byte[] InsertDataBlock(ref byte[] initialPtr, ref byte[] data)
         {
-            TableIsModified = true;
+            CheckTableCanBeModified();
             return this.Cache.WriteDynamicDataBlock(ref initialPtr, ref data);            
         }
 
@@ -463,13 +535,16 @@ namespace DBreeze.LianaTrie
             //indicates that key we insert, already existed in the system and was updated
             WasUpdated = false;
 
-            this.CheckTableIsOperable();
+            this.CheckTableCanBeModified();
+            if (key == null)
+                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_CANT_BE_NULL);
+            LTrieRootNode.ValidateKeyLength(key);
             byte[] linkToVal = null;
             try
             {
 
                 //Only available for Writing root
-                linkToVal = rn.AddKey(ref key, ref value, out WasUpdated, dontUpdateIfExists);
+                linkToVal = rn.AddKeyValidated(ref key, ref value, out WasUpdated, dontUpdateIfExists);
                 
 
                 // Insert-if-absent must not remove nested data or create a false modification.
@@ -557,20 +632,23 @@ namespace DBreeze.LianaTrie
         /// <returns></returns>
         public byte[] AddPartially(ref byte[] key, ref byte[] value, uint startIndex, out long valueStartPtr, out bool WasUpdated)
         {
-            this.CheckTableIsOperable();
+            this.CheckTableCanBeModified();
+            if (key == null)
+                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_CANT_BE_NULL);
 
             ulong resultingValueLength = (ulong)startIndex + (ulong)(value == null ? 0 : value.Length);
             if (startIndex > Int32.MaxValue || resultingValueLength > Int32.MaxValue)
                 throw new ArgumentOutOfRangeException("startIndex", "The resulting value cannot exceed Int32.MaxValue bytes.");
+            LTrieRootNode.ValidatePartialWrite(key, value);
 
             byte[] linkToVal = null;
             try
             {
                 //Only available for Writing root
-                linkToVal = rn.AddKeyPartially(ref key, ref value, startIndex, out valueStartPtr, out WasUpdated);
+                linkToVal = rn.AddKeyPartiallyValidated(ref key, ref value, startIndex, out valueStartPtr, out WasUpdated);
 
                 /*********** Support of the nested tables  *******/
-                this.NestedTablesCoordinator.MoveNestedTablesRootStart(ref key, linkToVal.DynamicLength_To_UInt64_BigEndian(), valueStartPtr);
+                this.NestedTablesCoordinator.MoveNestedTablesRootStart(ref key, linkToVal.DynamicLength_To_UInt64_BigEndian(), valueStartPtr, WasUpdated);
                 /*************************************************/
 
                 TableIsModified = true;
@@ -630,11 +708,12 @@ namespace DBreeze.LianaTrie
             deletedValue = null;
 
             //Only available for Writing root
-            this.CheckTableIsOperable();
+            this.CheckTableCanBeModified();
+            LTrieRootNode.ValidateKeyLength(key);
 
             try
             {
-                rn.RemoveKey(ref key, out WasRemoved, retrieveDeletedValue, out deletedValue);
+                rn.RemoveKeyValidated(ref key, out WasRemoved, retrieveDeletedValue, out deletedValue);
 
                 if (WasRemoved)
                 {
@@ -655,10 +734,36 @@ namespace DBreeze.LianaTrie
 
         }
 
+        internal void RestoreFromDisk(FSR.RestoreFiles files)
+        {
+            CheckTableCanBeModified();
+            try { ((StorageLayer)Storage).RestoreFromDisk(files); }
+            catch
+            {
+                if (files.Published || files.ReopenFailed) _writeState = WriteState.Unavailable;
+                throw;
+            }
+
+            // All pointers into the previous file, including the writer's path and nested
+            // roots, are obsolete. Publish a new epoch even when both tables have equal sizes.
+            try
+            {
+                NestedTablesCoordinator.Reset();
+                DtTableFixed = NextTableVersion();
+                rn = new LTrieRootNode(this);
+                GenerationMapSaved = true;
+            }
+            catch
+            {
+                _writeState = WriteState.Unavailable;
+                throw;
+            }
+        }
+
         public void RemoveAll(bool withFileRecreation)
         {
             //Only available for Writing root
-            this.CheckTableIsOperable();
+            this.CheckTableCanBeModified();
 
             try
             {
@@ -677,7 +782,11 @@ namespace DBreeze.LianaTrie
 
                 rn.RemoveAll(withFileRecreation);
                 if (withFileRecreation)
+                {
+                    // Invalidate cached read roots now. A new Select can precede Commit or RollBack.
+                    DtTableFixed = NextTableVersion();
                     rn = new LTrieRootNode(this);
+                }
                 
 
 
@@ -692,7 +801,7 @@ namespace DBreeze.LianaTrie
                 }
                 else
                 {
-                    TableIsOperable = false;
+                    _writeState = WriteState.Unavailable;
                 }
 
                 throw;
@@ -704,68 +813,47 @@ namespace DBreeze.LianaTrie
         {
             ptrToNewKey = null;
             WasChanged = false;
+            this.CheckTableCanBeModified();
 
-            //Only available for Writing root
-            this.CheckTableIsOperable();
-
+            LTrieRootNode.ValidateChangeKeys(oldKey, newKey);
+            // Missing source keys have always been a no-op, even with an oversized destination.
+            LTrieRow source;
             try
             {
-                bool changeResult = rn.ChangeKey(ref oldKey, ref newKey,out ptrToNewKey);
-                WasChanged = changeResult;
-
-                if (changeResult)
-                {
-
-                    /*********** Support of the nested tables  *******/
-                    if (this.NestedTablesCoordinator.IfKeyIsInNestedList(ref oldKey))
-                    {
-                        var row = rn.GetKey(newKey, false, true);
-                        this.NestedTablesCoordinator.ChangeKeyAndMoveNestedTablesRootStart(ref oldKey, ref newKey, row.LinkToValue.DynamicLength_To_UInt64_BigEndian(), row.ValueStartPointer);
-                    }
-                    /*************************************************/
-
-                    TableIsModified = true;
-                    GenerationMapSaved = false;
-                }
+                source = rn.GetKey(oldKey, false, false);
             }
             catch
             {
                 this.RollBack();
+                throw;
+            }
 
+            if (!source.Exists)
+                return;
+
+            LTrieRootNode.ValidateKeyLength(newKey);
+            try
+            {
+                lock (NestedTablesCoordinator.lock_nestedTblAccess)
+                {
+                    ptrToNewKey = rn.ChangeExistingKey(source, ref oldKey, ref newKey, out bool updated);
+                    NestedTablesCoordinator.ChangeKey(oldKey, newKey, ptrToNewKey, updated, Cache);
+                    WasChanged = true;
+                }
+
+                TableIsModified = true;
+                GenerationMapSaved = false;
+            }
+            catch
+            {
+                this.RollBack();
                 throw;
             }
         }
 
         public void ChangeKey(ref byte[] oldKey, ref byte[] newKey)
         {
-            //Only available for Writing root
-            this.CheckTableIsOperable();
-
-            try
-            {
-                bool changeResult = rn.ChangeKey(ref oldKey, ref newKey);
-
-                if (changeResult)
-                {
-
-                    /*********** Support of the nested tables  *******/
-                    if(this.NestedTablesCoordinator.IfKeyIsInNestedList(ref oldKey))
-                    {
-                        var row = rn.GetKey(newKey, false, true);
-                        this.NestedTablesCoordinator.ChangeKeyAndMoveNestedTablesRootStart(ref oldKey, ref newKey, row.LinkToValue.DynamicLength_To_UInt64_BigEndian(), row.ValueStartPointer);
-                    }
-                    /*************************************************/
-
-                    TableIsModified = true;
-                    GenerationMapSaved = false;
-                }
-            }
-            catch
-            {
-                this.RollBack();
-
-                throw;
-            }
+            ChangeKey(ref oldKey, ref newKey, out _, out _);
         }
         
         
@@ -810,7 +898,7 @@ namespace DBreeze.LianaTrie
         {
             dtTableFixed = DtTableFixed;
 
-            if (!TableIsOperable)
+            if (_writeState == WriteState.Unavailable)
                 return null;
 
             LTrieRootNode readRootNode = new LTrieRootNode(this);
@@ -894,6 +982,15 @@ namespace DBreeze.LianaTrie
 
         }
 
+
+        internal bool CanUseCommittedPointLookup => _writeState != WriteState.Unavailable && !TableIsModified && CommittedReadNodeCache != null &&
+            Storage is StorageLayer { IsLocal: true };
+
+        internal LTrieRow GetWriterKeyFromReadRoot(byte[] key, LTrieRootNode readRoot, bool lazy)
+        {
+            CheckTableIsOperable();
+            return readRoot.GetWriterPoint(key, lazy, rn);
+        }
 
         /// <summary>
         /// DBreeze compatible.
@@ -1726,82 +1823,80 @@ namespace DBreeze.LianaTrie
         
         public void ITRCommit()
         {
+            CheckTableIsOperable();
+            if (_writeState == WriteState.Prepared)
+                return;
 
-            this.CheckTableIsOperable();
-            
-            this.NestedTablesCoordinator.ModificationThreadId = -1;
-
+            CheckWriteState();
+            NestedTablesCoordinator.ModificationThreadId = -1;
             if (!TableIsModified)
                 return;
 
-            /*Support nested tables*/
-            this.NestedTablesCoordinator.TransactionalCommit();
-            /***********************/
-
-            //No need of try catch here
+            // A failed prepare may already have saved the old reader root or
+            // flushed storage. Roll it back before trying to prepare again.
+            _writeState = WriteState.Preparing;
+            NestedTablesCoordinator.TransactionalCommit();
             rn.TransactionalCommit();
-                      
+            GenerationMapSaved = true;
+            _writeState = WriteState.Prepared;
+        }
+
+        internal void ValidateCommitFinish()
+        {
+            CheckTableIsOperable();
+            if (TableIsModified && _writeState is not (WriteState.Prepared or WriteState.Finalizing))
+                throw new InvalidOperationException("Call ITRCommit successfully before ITRCommitFinished. Table: " + TableName);
         }
 
         public void ITRCommitFinished()
         {
-            this.CheckTableIsOperable();
-
-            this.NestedTablesCoordinator.ModificationThreadId = -1;
-
+            ValidateCommitFinish();
+            NestedTablesCoordinator.ModificationThreadId = -1;
             if (!TableIsModified)
                 return;
 
+            // After finalization has started, some operations may already be
+            // durable. An error allows a retry, but does not permit rollback.
+            _writeState = WriteState.Finalizing;
             try
-            {                
-
-                /*Support nested tables*/
-                this.NestedTablesCoordinator.TransactionalCommitFinished();
-                /***********************/
-
-                this.Cache.TransactionalCommitFinished();
-
-                this.NestedTablesCoordinator.CommitCycleFinished();
+            {
+                NestedTablesCoordinator.TransactionalCommitFinished();
+                Cache.TransactionalCommitFinished();
+                NestedTablesCoordinator.CommitCycleFinished();
 
                 TableIsModified = false;
                 GenerationMapSaved = true;
                 DtTableFixed = NextTableVersion();
+                _writeState = WriteState.Writable;
             }
-            //catch (System.Threading.ThreadAbortException ex)
-            //{                                   
-            //    throw ex;
-            //}
             catch (Exception ex)
             {
-                //MUST BRING TO NON-OPERATABLE
-                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTIONAL_COMMIT_FAILED, this.TableName,ex);               
+                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTIONAL_COMMIT_FAILED, TableName, ex);
             }
+        }
+
+        private void CheckRollbackAllowed()
+        {
+            if (_writeState == WriteState.Finalizing)
+                throw new InvalidOperationException("Retry ITRCommitFinished after a finalization error. Table: " + TableName);
         }
 
         public void ITRRollBack()
         {
-            //This rollback differs from the SingleRollBack, by cleaning in memorey _rootOldCopy, in case if table was already Committed inside of cascade(Transactional) commit
-
-            this.CheckTableIsOperable();
-
-            this.NestedTablesCoordinator.ModificationThreadId = -1;
-
+            CheckTableIsOperable();
+            CheckRollbackAllowed();
+            NestedTablesCoordinator.ModificationThreadId = -1;
             if (!TableIsModified)
                 return;
-                      
 
-            /*Support nested tables*/
-            this.NestedTablesCoordinator.TransactionalRollback();
-            /***********************/
-
-            //No need of try catch here
             rn.TransactionalRollBack();
-
-            this.NestedTablesCoordinator.CommitCycleFinished();
+            NestedTablesCoordinator.TransactionalRollback(rn);
+            NestedTablesCoordinator.CommitCycleFinished();
 
             TableIsModified = false;
             GenerationMapSaved = true;
             DtTableFixed = NextTableVersion();
+            _writeState = WriteState.Writable;
         }
 
 
@@ -1820,8 +1915,25 @@ namespace DBreeze.LianaTrie
             ////////Trying to Rollback not Commited. elements
             //////this.RollBack();
 
-            //Trying to Rollback not Commited. elements
-            this.RollBack();
+            try
+            {
+                RollBack();
+            }
+            finally
+            {
+                if (_restoreOverwriteAfterTransaction)
+                {
+                    OverWriteIsAllowed = true;
+                    _restoreOverwriteAfterTransaction = false;
+                }
+                if (_nestedOverwriteRestrictions is { } restrictions)
+                {
+                    foreach (var restriction in restrictions)
+                        if (restriction.TryGetTarget(out var table))
+                            table.OverWriteIsAllowed = true;
+                    _nestedOverwriteRestrictions = null;
+                }
+            }
         
         }
 
@@ -1882,8 +1994,16 @@ namespace DBreeze.LianaTrie
             }
         }
 
+        // Use the same root and writer flush as a range scan. A merged scan
+        // can then skip absent prefixes without opening a cursor for each.
+        internal LTrieRootNode.RootChildren ReadRootChildren(ITrieRootNode readRoot)
+        {
+            CheckTableIsOperable();
+            if (readRoot == null)
+                SaveGenerationMap();
 
-
-        
+            var root = (LTrieRootNode)readRoot ?? rn;
+            return new LTrieRootNode.RootChildren(root, readRoot != null);
+        }
     }
 }

@@ -79,12 +79,6 @@ namespace DBreeze.LianaTrie.Iterations
             return null;
         }
 
-        private static void ValidateNonEmptyStartKey(byte[] key)
-        {
-            if (key.Length == 0)
-                throw new IndexOutOfRangeException();
-        }
-
         private LTrieRow ReadRow(LTrieKid kid, bool useCache)
         {
             LTrieRow row = new LTrieRow(_root);
@@ -103,10 +97,18 @@ namespace DBreeze.LianaTrie.Iterations
             }
             else
             {
+#if DBREEZE_BOUND_CONFIGURATION
+                row.Key = _root.Tree.Cache.ReadIteratorKey(useCache, kid.Ptr, row);
+#else
                 row.Key = _root.Tree.Cache.ReadKey(useCache, kid.Ptr);
+#endif
             }
 
+#if DBREEZE_BOUND_CONFIGURATION
+            row.InitializeLink(kid.Ptr);
+#else
             row.LinkToValue = kid.Ptr;
+#endif
             return row;
         }
 
@@ -322,8 +324,13 @@ namespace DBreeze.LianaTrie.Iterations
             ulong remainingToSkip,
             bool useCache)
         {
-            // Preserve the historical delayed exception for an empty start key.
-            ValidateNonEmptyStartKey(initKey);
+#if DBREEZE_BOUND_CONFIGURATION
+            // A zero-length bound names the root value. Keep the delayed null check.
+            _ = initKey.Length;
+#else
+            if (initKey.Length == 0)
+                throw new IndexOutOfRangeException();
+#endif
 
             foreach (LTrieRow row in IterateBackwardRangeCore(
                 initKey, true, inclStartKey, null, false, false, remainingToSkip, useCache))

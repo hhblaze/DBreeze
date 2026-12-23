@@ -83,6 +83,11 @@ namespace DBreeze.Utils
             y = Y;
             z = Z;
             w = W;
+#if DBREEZE_UTILITY_BOUNDS
+            // Discard any remaining bits generated with the previous seed.
+            bitMask = 1;
+            bitBuffer = 0;
+#endif
         }
 
         /// <summary>
@@ -140,11 +145,22 @@ namespace DBreeze.Utils
 
             // The explicit int cast before the first multiplication gives better performance.
             // See comments in NextDouble.
+#if DBREEZE_UTILITY_BOUNDS
+            int range = unchecked(upperBound - lowerBound);
+#else
             int range = upperBound - lowerBound;
+#endif
             if (range < 0)
             {   // If range is <0 then an overflow has occured and must resort to using long integer arithmetic instead (slower).
                 // We also must use all 32 bits of precision, instead of the normal 31, which again is slower.
+#if DBREEZE_UTILITY_BOUNDS
+                w = (w ^ (w >> 19)) ^ (t ^ (t >> 8));
+                // Keep the entire unsigned offset until it has been added to the lower bound.
+                long offset = (long)(((ulong)w * unchecked((uint)range)) >> 32);
+                return (int)(lowerBound + offset);
+#else
                 return lowerBound + (int)((REAL_UNIT_UINT * (double)(w = (w ^ (w >> 19)) ^ (t ^ (t >> 8)))) * (double)((long)upperBound - (long)lowerBound));
+#endif
             }
 
             // 31 bits of precision will suffice if range<=int.MaxValue. This allows us to cast to an int and gain
@@ -181,7 +197,12 @@ namespace DBreeze.Utils
             uint t = (x ^ (x << 11));
             x = y; y = z; z = w;
             w = (w ^ (w >> 19)) ^ (t ^ (t >> 8));
+#if DBREEZE_UTILITY_BOUNDS
+            // The last 64 integers round up to 2^31 in Single. Cap at its predecessor.
+            var value = FLOAT_UNIT_INT * Math.Min((int)(0x7FFFFFFF & w), 0x7FFFFF80);
+#else
             var value = FLOAT_UNIT_INT * (int)(0x7FFFFFFF & w);
+#endif
             this.x = x; this.y = y; this.z = z; this.w = w;
             return value;
         }

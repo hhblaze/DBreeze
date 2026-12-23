@@ -21,6 +21,7 @@ namespace DBreeze.LianaTrie
         //!!! DataIdentifier and all these dictionaries (except nodes)
 
         internal LTrie Trie = null;
+        private readonly IStorage _serializedWriteStorage;
 
         DbReaderWriterLock _sync_nodes = new DbReaderWriterLock();        
         //A physical node pointer is unique within a table/cache epoch. Using it avoids
@@ -45,7 +46,7 @@ namespace DBreeze.LianaTrie
         //    public bool ResidesInRollbackFile = true;
         //}
 
-        ushort DefaultPointerLen = 0;
+        internal ushort DefaultPointerLen { get; }
 
         //Takes always 8 bytes
         //byte[] rootPointerAsByte = null;
@@ -56,7 +57,14 @@ namespace DBreeze.LianaTrie
         {
             Trie = trie;           
 
-            DefaultPointerLen = Trie.Storage.TrieSettings.POINTER_LENGTH;
+            IStorage storage = trie.Storage;
+            IStorage master = storage is NestedTableStorage nested ? nested.MasterStorage : storage;
+            // Keep the original interface dispatch for custom storage and subclasses.
+            _serializedWriteStorage = master is StorageLayer layer && layer.GetType() == typeof(StorageLayer)
+                ? layer.StorageForSerializedWrites
+                : storage;
+
+            DefaultPointerLen = storage.TrieSettings.POINTER_LENGTH;
 
             ////Represents pointer to the root of DefaultPointerLen size 
             //rootPointerAsByte = ((ulong)Trie.Storage.TrieSettings.ROOT_START).To_8_bytes_array_BigEndian().Substring(8 - DefaultPointerLen, DefaultPointerLen);
@@ -95,7 +103,7 @@ namespace DBreeze.LianaTrie
 
             lock (lock_root)
             {
-                Trie.Storage.Table_WriteByOffset(Trie.Storage.TrieSettings.ROOT_START, rootData);
+                _serializedWriteStorage.Table_WriteByOffset(Trie.Storage.TrieSettings.ROOT_START, rootData);
             }
 
         }
@@ -114,7 +122,9 @@ namespace DBreeze.LianaTrie
 
                 if (rootTransaction == null)
                 {                    
-                    root = Trie.Storage.Table_Read(false, Trie.Storage.TrieSettings.ROOT_START, Trie.Storage.TrieSettings.ROOT_SIZE);
+                    // An unlinked parent may already hold a different child at this address.
+                    bool committed = Trie.Storage is NestedTableStorage { Owner.ParentRemoved: true };
+                    root = Trie.Storage.Table_Read(committed, Trie.Storage.TrieSettings.ROOT_START, Trie.Storage.TrieSettings.ROOT_SIZE);
 
                 }
                 else
@@ -650,7 +660,7 @@ namespace DBreeze.LianaTrie
                     }
                 }
                 
-                Trie.Storage.Table_WriteByOffset(pointer, newData);
+                _serializedWriteStorage.Table_WriteByOffset(pointer, newData);
             }
                 catch
             {
@@ -724,6 +734,37 @@ namespace DBreeze.LianaTrie
 
         #region "Dynamic Data Blocks"
 
+        internal static void ValidateBlockPointerSize(byte[] initialPointer)
+        {
+            if (initialPointer is { Length: not (0 or 16) })
+                throw new ArgumentException("A data block descriptor must contain 16 bytes.", nameof(initialPointer));
+        }
+
+        // A missing descriptor is distinct from an empty payload at a real offset.
+        // Validate the full address before narrowing it to the table's pointer width.
+        private bool TryGetBlockLength(byte[] descriptor, out int length)
+        {
+            length = 0;
+            if (descriptor == null || descriptor.Length != 16)
+                return false;
+
+            ulong address = BinaryPrimitives.ReadUInt64BigEndian(descriptor);
+            uint capacity = BinaryPrimitives.ReadUInt32BigEndian(descriptor.AsSpan(8));
+            length = BinaryPrimitives.ReadInt32BigEndian(descriptor.AsSpan(12));
+            if (address == 0 && capacity == 0 && (length == 0 || length == int.MinValue))
+                return false;
+
+            int width = DefaultPointerLen;
+            if (IsNestedTable && Trie.Storage is NestedTableStorage { Owner: { } owner })
+                width = Math.Min(width, (int)owner._masterTrie.Cache.DefaultPointerLen);
+
+            if (address < TrieSettings.DefaultRootSize || (width < sizeof(ulong) && address >> (width * 8) != 0) ||
+                address > (ulong)long.MaxValue - capacity || capacity > int.MaxValue ||
+                (length != int.MinValue && (uint)length > capacity))
+                throw new ArgumentException("The data block address or length is invalid for this table.", nameof(descriptor));
+            return true;
+        }
+
         /// <summary>
         /// 
         /// </summary>
@@ -737,19 +778,10 @@ namespace DBreeze.LianaTrie
             //if initPtr = null, we create new DataBlock
             try
             {
-                if (initPtr._IfDynamicDataPointerIsEmpty())
+                if (!TryGetBlockLength(initPtr, out int dl) || dl == int.MinValue)
                     return null;
 
                 byte[] ptr = initPtr.Substring(8 - DefaultPointerLen, DefaultPointerLen);
-                byte[] btDataLen = initPtr.Substring(12, 4);
-
-                if ((btDataLen[0] & 0x80) > 0)
-                {
-                    return null;    //no data
-                }
-
-                //value must be taken from DBstorage
-                int dl = (int)btDataLen.To_UInt32_BigEndian();
                 //returning value
                 return Trie.Storage.Table_Read(useCache, ptr, dl);
 
@@ -821,7 +853,10 @@ namespace DBreeze.LianaTrie
             try
             {
                
-                if (initPtr._IfDynamicDataPointerIsEmpty() || !Trie.OverWriteIsAllowed)
+                ValidateBlockPointerSize(initPtr);
+                bool hasBlock = TryGetBlockLength(initPtr, out _);
+                Trie.MarkBlockWrite();
+                if (!hasBlock || !Trie.OverWriteIsAllowed)
                 {
                     //Init pointer  = null, so we write first time and to the end
                     //Writing to the End ()
@@ -885,10 +920,10 @@ namespace DBreeze.LianaTrie
                         //Overwrite
                         //original Data which we are going to overwrite, must be stored in RollBack   
                         byte[] ptr = initPtr.Substring(8 - DefaultPointerLen, DefaultPointerLen);
-                        byte[] btDataLen = initPtr.Substring(12, 4);
 
-                        //...Save new data
-                        Trie.Storage.Table_WriteByOffset(ptr, data);
+                        // An empty value changes only the length in the returned descriptor.
+                        if (data.Length != 0)
+                            Trie.Storage.Table_WriteByOffset(ptr, data);
 
                         ptr = ptr.EnlargeByteArray_BigEndian(8);
                         ret = ptr.ConcatMany(
@@ -1074,6 +1109,9 @@ namespace DBreeze.LianaTrie
             
         }
 
+        internal void ValueWritingOver(byte[] pointer, byte[] data) =>
+            _serializedWriteStorage.Table_WriteByOffset(pointer, data);
+
         /// <summary>
         /// 
         /// </summary>
@@ -1083,7 +1121,7 @@ namespace DBreeze.LianaTrie
         /// <param name="key"></param>
         public void ValueWritingOver(byte[] pointer, ref byte[] oldData, ref byte[] newData, ref byte[] key)
         {
-            Trie.Storage.Table_WriteByOffset(pointer, newData);
+            ValueWritingOver(pointer, newData);
 
             ////OverWriting of a value [used by WRITE FUNC] and Reading Key or Value [used by READ FUNC] must come via one Synchro lock _sync_data
 
@@ -1218,11 +1256,32 @@ namespace DBreeze.LianaTrie
             val = header.IsNull ? null : header.ValueSize == 0 ? Array.Empty<byte>() : data.Slice(header.Size + header.KeySize, header.ValueSize).ToArray();
         }
 
+        // A writer can modify or move the record after yielding a lazy row.
+        // Keep only an I/O size hint. The first Value must read its own header.
+        internal byte[] ReadIteratorKey(bool useCache, byte[] pointer, LTrieRow row)
+        {
+            if (useCache)
+                return ReadKey(true, pointer);
+            byte[] key = ReadKey(false, pointer, out _, out uint length, out _);
+            if (key != null && length <= 100 && key.Length <= 100 - (int)length)
+                row.ReadKind = LTrieRow.ValueReadKind.ShortIterator;
+            return key;
+        }
+
         public byte[] ReadKey(bool useCache, byte[] pointer)
         {
             if (!useCache)
                 return ReadUncommittedKey(pointer);
             return ReadKey(useCache, pointer, out _, out _, out _);
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static byte[] CopyRecordKey(byte[] data, int headerSize, int keySize)
+        {
+            // A complete record can end at its header. Substring returns null at EOF.
+            if (keySize == 0 && data != null && data.Length == headerSize)
+                return Array.Empty<byte>();
+            return data.Substring(headerSize, keySize);
         }
 
         // Insert/update only needs the existing key. Do not make the writer
@@ -1237,7 +1296,7 @@ namespace DBreeze.LianaTrie
             ushort keySize = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(1, 2));
             if (headerSize + keySize > data.Length)
                 data = Trie.Storage.Table_Read(false, record, headerSize + keySize);
-            return data.Substring(headerSize, keySize);
+            return CopyRecordKey(data, headerSize, keySize);
         }
 
         internal byte[] ReadKey(bool useCache, byte[] pointer, out long valueStartPtr,
@@ -1272,7 +1331,7 @@ namespace DBreeze.LianaTrie
             valueIsNull = (data[3] & 0x80) != 0;
             valueLength = valueIsNull ? 0 : BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(3, 4));
             valueStartPtr = record + headerSize + keySize;
-            return data.Substring(headerSize, keySize);
+            return CopyRecordKey(data, headerSize, keySize);
         }
 
         private byte[] ReadLongKey(bool useCache, ulong pointer, byte[] data, long probeEpoch, out long valueStartPtr,
@@ -1320,7 +1379,7 @@ namespace DBreeze.LianaTrie
                         data = reader.Read(recordPointer, initRead);
                     }
 
-                    key = data.Substring(7, keySize);
+                    key = CopyRecordKey(data, 7, keySize);
                     valueStartPtr = recordPointer + 7 + keySize;
 
                     break;
@@ -1332,7 +1391,7 @@ namespace DBreeze.LianaTrie
                         data = reader.Read(recordPointer, initRead);
                     }
 
-                    key = data.Substring(11, keySize);
+                    key = CopyRecordKey(data, 11, keySize);
                     valueStartPtr = recordPointer + 11 + keySize;
 
                     break;
@@ -1361,9 +1420,11 @@ namespace DBreeze.LianaTrie
             valueStartPtr = -1;
             valueLength = 0;
             valueIsNull = false;
-            const int initialRead = 111;
+            // Probe enough bytes for either header and the expected key.
+            int initialRead = 11 + expectedKey.Length;
             long recordPointer = checked((long)pointer);
-            Span<byte> probe = stackalloc byte[initialRead];
+            Span<byte> buffer = stackalloc byte[111];
+            Span<byte> probe = buffer.Slice(0, initialRead);
             byte[] allocatedData = null;
             ReadOnlySpan<byte> data = probe;
             if (!(useCache && Trie.Storage is StorageLayer storage &&
@@ -1459,13 +1520,18 @@ namespace DBreeze.LianaTrie
         internal byte[] ReadCommittedValue(LTrieRow row, uint startIndex, uint length) =>
             Trie.Storage.ReadCommittedValue(row, row.PreferCommittedPointRead, full: false, startIndex, length);
 
-        public byte[] ReadValue(byte[] pointer, bool useCache, out long valueStartPtr, out uint valueLength)
+        public byte[] ReadValue(byte[] pointer, bool useCache, out long valueStartPtr, out uint valueLength) =>
+            ReadValueCore(pointer, useCache, false, out valueStartPtr, out valueLength);
+
+        internal byte[] ReadValueCore(byte[] pointer, bool useCache, bool shortIterator,
+            out long valueStartPtr, out uint valueLength)
         {
             using var reader = Trie.Storage.BeginRecordRead(useCache);
             valueLength = 0;
             valueStartPtr = -1;
 
-            if (pointer._IfPointerIsEmpty(DefaultPointerLen))
+            long record = (long)LTrieRow.DecodeAddress(pointer);
+            if (record == 0)
                 return null;
 
 
@@ -1474,17 +1540,15 @@ namespace DBreeze.LianaTrie
             // Positioned reader I/O has no FileStream read-ahead to amortize the historical
             // 4 KiB probe. Writer-side delete/update paths, however, use the complete record
             // and benefit from the original single read for common values.
-            int initRead = useCache ? 111 : 4096;
+            int initRead = useCache || shortIterator ? 111 : 4096;
 
             byte[] data = null;
             byte protocol = 0;
             ushort keySize = 0;
             int valueSize = 0;
-            long lPtr = 0;
+            long lPtr = record;
             byte[] val = null;
                         
-            lPtr = (long)pointer.DynamicLength_To_UInt64_BigEndian();
-
             data = reader.Read(lPtr, initRead);
 
             /*NULL SUPPORT*/
@@ -1521,7 +1585,7 @@ namespace DBreeze.LianaTrie
                     {
                         lPtr += 7 + keySize;
                         valueStartPtr = lPtr;
-                        val = reader.Read(lPtr, valueSize, (long)pointer.DynamicLength_To_UInt64_BigEndian());
+                        val = reader.Read(lPtr, valueSize, record);
                     }
                     else
                     {
@@ -1537,7 +1601,7 @@ namespace DBreeze.LianaTrie
                     {
                         lPtr += 11 + keySize;
                         valueStartPtr = lPtr;
-                        val = reader.Read(lPtr, valueSize, (long)pointer.DynamicLength_To_UInt64_BigEndian());
+                        val = reader.Read(lPtr, valueSize, record);
                     }
                     else
                     {
@@ -1570,7 +1634,8 @@ namespace DBreeze.LianaTrie
             valueStartPtr = -1;
             valueLength = 0;
 
-            if (pointer._IfPointerIsEmpty(DefaultPointerLen))
+            long record = (long)LTrieRow.DecodeAddress(pointer);
+            if (record == 0)
                 return null;
 
             
@@ -1584,12 +1649,8 @@ namespace DBreeze.LianaTrie
             byte protocol = 0;
             ushort keySize = 0;
             int valueSize = 0;
-            long lPtr = 0;
+            long lPtr = record;
             byte[] val = null;
-
-            //Reading from disk inside of lock
-            //lPtr = (long)pointer.EnlargeByteArray_BigEndian(8).To_UInt64_BigEndian();
-            lPtr = (long)pointer.DynamicLength_To_UInt64_BigEndian();
 
             data = reader.Read(lPtr, initRead);
 
@@ -1648,7 +1709,7 @@ namespace DBreeze.LianaTrie
                         //val = this.DBStorage.Read(lPtr, valueSize);
                         valueStartPtr = lPtr + 7 + keySize;
                         lPtr += 7 + keySize + (int)startIndex;
-                        val = reader.Read(lPtr, (int)length, (long)pointer.DynamicLength_To_UInt64_BigEndian());
+                        val = reader.Read(lPtr, (int)length, record);
                     }
                     else
                     {
@@ -1677,7 +1738,7 @@ namespace DBreeze.LianaTrie
                         //in partial read
                         valueStartPtr = lPtr + 11 + keySize;
                         lPtr += 11 + keySize + (int)startIndex;
-                        val = reader.Read(lPtr, (int)length, (long)pointer.DynamicLength_To_UInt64_BigEndian());
+                        val = reader.Read(lPtr, (int)length, record);
                     }
                     else
                     {

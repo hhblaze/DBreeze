@@ -43,7 +43,7 @@ internal static class CommittedReadCacheLifetimeTests
         // Interleave tables to exercise different neighbours in the two orders.
         for (ulong i = 0; i < 6; i++)
         {
-            object node = Activator.CreateInstance(Type("CommittedReadNode"), Instance, null, new object[] { new ulong[257] }, null)!;
+            object node = Activator.CreateInstance(Type("CommittedReadNode"), Instance, null, new object[] { i, 0, new ulong[257] }, null)!;
             object key = Activator.CreateInstance(Type("CommittedReadNodeCacheKey"), Instance, null, new object[] { 0L, i }, null)!;
             Call(manager, "Admit", i % 2 == 0 ? firstTable : secondTable, key, node);
         }
@@ -77,6 +77,297 @@ internal static class CommittedReadCacheLifetimeTests
         }
         Call(firstTable, "Dispose"); Call(secondTable, "Dispose");
         Check((long)Field(manager, "_retainedBytes") == 0, "Empty manager retains accounting.");
+    }
+
+    private static void CommittedPathsFollowChildAddresses()
+    {
+        foreach (bool disk in new[] { false, true })
+        {
+            string folder = Folder(nameof(CommittedPathsFollowChildAddresses));
+            const string name = "paths";
+            try
+            {
+                using var engine = new DBreezeEngine(new DBreezeConfiguration
+                {
+                    Storage = disk ? DBreezeConfiguration.eStorage.DISK : DBreezeConfiguration.eStorage.MEMORY,
+                    DBreezeDataFolderName = folder
+                });
+                var keys = new List<byte[]> { new byte[] { 117 }, new byte[] { 119 } };
+                foreach (byte branch in new byte[] { 117, 119 })
+                foreach (int length in new[] { 2, 16, 17, 32, 33, 65 })
+                foreach (byte tail in new byte[] { 0, 1, 255 })
+                {
+                    var key = Enumerable.Repeat(branch, length).ToArray();
+                    key[^1] = tail;
+                    keys.Add(key);
+                }
+                using (var writer = engine.GetTransaction())
+                {
+                    for (int i = 0; i < keys.Count; i++)
+                        writer.Insert(name, keys[i], new byte[] { (byte)(i + 1) });
+                    writer.Commit();
+                }
+                using var tx = engine.GetTransaction();
+                Check(tx.Select<byte[], byte[]>(name, keys[0]).Value.Single() == 1, "Missing first terminal.");
+                var entries = (IDictionary)Field(tx, "transactionReadTables");
+                var root = (DBreeze.LianaTrie.LTrieRootNode)Property(entries[name]!, "ReadRoot");
+                Array PathNodes() => (Array)Field(root, "_committedReadPathNodes");
+                var firstPath = PathNodes();
+                var links = (ulong[])Field(firstPath.GetValue(0)!, "_links");
+                Check(links.Length == 3, "Sparse root must only cover labels 117 through 119.");
+                foreach (byte label in new byte[] { 0, 116, 118, 120, 255 })
+                {
+                    byte[] absent = new byte[ushort.MaxValue];
+                    absent[0] = label;
+                    Check(!tx.Select<byte[], byte[]>(name, absent).Exists, "Unexpected child or gap.");
+                }
+                Check(ReferenceEquals(firstPath, PathNodes()) && firstPath.Length < 64,
+                    "A long miss reserved a path by key length.");
+                // Exercise concurrent growth and eviction of hints on the same read root.
+                Parallel.For(0, 4, thread =>
+                {
+                    for (int i = 0; i < 256; i++)
+                    {
+                        int id = (i * 13 + thread * 19) % keys.Count;
+                        var key = keys[id];
+                        var row = root.Tree.GetKey(ref key, root, (i & 1) != 0);
+                        Check(row.Exists && row.GetFullValue(true)!.Single() == id + 1,
+                            "Branch switch used another node.");
+                    }
+                });
+                foreach (bool lazy in new[] { true, false })
+                {
+                    tx.ValuesLazyLoadingIsOn = lazy;
+                    for (int i = keys.Count - 1; i >= 0; i--)
+                        Check(tx.Select<byte[], byte[]>(name, keys[i]).Value.Single() == i + 1, "Lost prefix or terminal.");
+                }
+                Check(PathNodes().Length >= 64, "Deep path never grew.");
+            }
+            finally
+            {
+                if (disk && Directory.Exists(folder)) Directory.Delete(folder, true);
+            }
+        }
+    }
+
+    internal static void PrimaryCacheAllocatesOnDemand()
+    {
+        CommittedPathsFollowChildAddresses();
+        foreach (var (disk, memoryRule) in new[] { (false, false), (true, false), (false, true), (true, true) })
+        {
+            string folder = Folder(nameof(PrimaryCacheAllocatesOnDemand));
+            var cfg = new DBreezeConfiguration
+            {
+                Storage = disk ? DBreezeConfiguration.eStorage.DISK : DBreezeConfiguration.eStorage.MEMORY,
+                DBreezeDataFolderName = folder
+            };
+            if (memoryRule)
+                cfg.AlternativeTablesLocations["single"] = string.Empty;
+            object manager;
+            try
+            {
+                using (var engine = new DBreezeEngine(cfg))
+                {
+                    manager = Manager(cfg);
+                    const string name = "single";
+                    using var owner = engine.GetTransaction();
+                    owner.Insert(name, 1, 123);
+                    owner.Commit();
+                    var holder = (IDictionary)Field(engine.Scheme, "_openTablesHolder");
+                    object tree = Field(holder["@ut" + name], "Trie");
+                    object cache = Field(tree, "CommittedReadNodeCache");
+                    Check(cache != null, "A local table has no committed cache.");
+                    long reserved = (long)Property(cache, "RetainedBytes");
+                    Check(reserved == 2048, "Unexpected front reservation.");
+
+                    void CheckEmpty()
+                    {
+                        Check(Field(cache, "_admission") == null, "Allocated pages for one slot.");
+                        Check(Field(cache, "_hotFront") == null && Field(cache, "_entries") == null,
+                            "One visit allocated the lookup.");
+                    }
+                    void Read(int expected)
+                    {
+                        using var tx = engine.GetTransaction();
+                        var row = tx.Select<int, int>(name, 1);
+                        Check(row.Exists && row.Value == expected, "Unexpected committed value.");
+                    }
+
+                    CheckEmpty();
+                    Check((long)Field(cache, "_firstAdmissionTag") == 0, "A write recorded a cache visit.");
+                    Task.Run(() => Read(123)).GetAwaiter().GetResult();
+                    CheckEmpty();
+                    Check((long)Field(cache, "_firstAdmissionTag") != 0, "Missing first admission tag.");
+
+                    // All readers compete for the same, not-yet-published lookup.
+                    using var start = new ManualResetEventSlim(false);
+                    using var ready = new CountdownEvent(8);
+                    var readers = Enumerable.Range(0, 8).Select(_ => Task.Factory.StartNew(() =>
+                    {
+                        ready.Signal();
+                        start.Wait();
+                        Read(123);
+                    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+                    bool readyInTime = ready.Wait(TimeSpan.FromSeconds(15));
+                    start.Set();
+                    Check(Task.WaitAll(readers, TimeSpan.FromSeconds(15)) && readyInTime, "Readers did not finish.");
+                    object entry = CacheOrderProbe.Table(cache).Single();
+                    Check(Count(Field(cache, "_entries")) == 1, "Duplicate admission.");
+                    Check((long)Property(cache, "RetainedBytes") == reserved + (int)Property(entry, "Weight"),
+                        "Admission was charged more than once.");
+                    var front = Field(cache, "_hotFront");
+
+                    for (int i = 0; i < 32; i++)
+                    {
+                        owner.Insert(name, 1, i);
+                        owner.Commit();
+                        int expected = i;
+                        Task.Run(() => Read(expected)).GetAwaiter().GetResult();
+                        Check(ReferenceEquals(front, Field(cache, "_hotFront")), "Reallocated a hot front.");
+                        Check(Count(Field(cache, "_entries")) == 0 && (long)Property(cache, "RetainedBytes") == reserved,
+                            "An obsolete node survived the first visit in a new epoch.");
+                    }
+
+                    // Resume an old reader between the fast epoch check and the locked admission.
+                    Call(manager, "Admit", cache, Property(entry, "Key"), Property(entry, "Node"));
+                    Check(Count(Field(cache, "_entries")) == 0 && (long)Property(cache, "RetainedBytes") == reserved,
+                        "Late admission brought a retired epoch back into the cache.");
+                    Check(Field(cache, "_admission") == null,
+                        "Single-node epochs allocated tag arrays.");
+                    owner.Insert(name, 1, 987);
+                    owner.Rollback();
+                    Task.Run(() => Read(31)).GetAwaiter().GetResult();
+
+                    // Force both layouts and check the same collision rules for every slot.
+                    void CheckSlots(object other, bool small)
+                    {
+                        var exchange = Type("CommittedReadNodeTableCache").GetMethod("ExchangeAdmissionTag", Instance)!
+                            .CreateDelegate<Func<long, long>>(other);
+                        const int slots = 4096;
+                        Parallel.For(0, slots, i =>
+                        {
+                            long tag = slots + i;
+                            Check(exchange(tag) == 0 && exchange(tag) == tag, "Lost a concurrent stamp.");
+                        });
+                        for (int i = 0; i < slots; i++)
+                            Check(exchange(2L * slots + i) == slots + i, "Wrong collision mapping.");
+                        Call(manager, "AdvanceEpoch", other, 1L);
+                        for (int i = 0; i < slots; i++)
+                            Check(exchange(slots + i) == 0, "A stale stamp survived invalidation.");
+                        Check(small ? Field(other, "_admission") is long[][] : Field(other, "_admission") is long[],
+                            "Unexpected admission layout.");
+                    }
+
+                    for (int i = 2; i <= 256; i++)
+                        owner.Insert(name, i, i);
+                    owner.Commit();
+                    object small = Call(manager, "CreateTableCache", tree);
+                    try
+                    {
+                        CheckSlots(small, true);
+                        var pages = Field(small, "_admission");
+                        owner.Insert(name, 257, 257);
+                        owner.Commit();
+                        Call(manager, "AdvanceEpoch", small, 2L);
+                        Check(ReferenceEquals(pages, Field(small, "_admission")), "Growth replaced published storage.");
+                        object large = Call(manager, "CreateTableCache", tree);
+                        try { CheckSlots(large, false); }
+                        finally { Call(large, "Dispose"); }
+                    }
+                    finally { Call(small, "Dispose"); }
+                    Task.Run(() =>
+                    {
+                        using var tx = engine.GetTransaction();
+                        for (int i = 1; i <= 257; i++)
+                            Check(tx.Select<int, int>(name, i).Value == (i == 1 ? 31 : i), "Wrong value after growth.");
+                    }).GetAwaiter().GetResult();
+                }
+                Check((long)Field(manager, "_retainedBytes") == 0, "A primary cache reservation leaked.");
+            }
+            finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
+        }
+    }
+
+    internal static void NestedReadCacheAllocatesOnDemand()
+    {
+        foreach (var (disk, memoryRule) in new[] { (false, false), (true, false), (false, true), (true, true) })
+        {
+            string folder = Folder(nameof(NestedReadCacheAllocatesOnDemand));
+            var configuration = new DBreezeConfiguration
+            {
+                Storage = disk ? DBreezeConfiguration.eStorage.DISK : DBreezeConfiguration.eStorage.MEMORY,
+                DBreezeDataFolderName = folder
+            };
+            if (memoryRule)
+                configuration.AlternativeTablesLocations["single"] = string.Empty;
+            object manager;
+            using (var engine = new DBreezeEngine(configuration))
+            {
+                manager = Manager(configuration);
+                using (var tx = engine.GetTransaction())
+                {
+                    using var writer = tx.InsertTable("single", 42, 0);
+                    writer.Insert(1, 123);
+                    tx.Commit();
+                    var table = Field(Field(writer, "_tbl"), "table");
+                    var cache = Field(table, "CommittedReadNodeCache");
+                    Check(Field(cache, "_admission") == null,
+                        "Write-only child allocated admission arrays.");
+                    Check(Field(cache, "_entries") == null && Field(cache, "_hotFront") == null,
+                        "Write-only child allocated a lookup.");
+
+                    using var first = tx.SelectTable("single", 42, 0);
+                    Check(first.Select<int, int>(1, true).Value == 123, "First lookup failed.");
+                    Check(Field(cache, "_admission") == null && Field(cache, "_entries") == null &&
+                        (long)Field(cache, "_firstAdmissionTag") != 0, "One node should take one tag.");
+                    using var second = tx.SelectTable("single", 42, 0);
+                    Check(second.Select<int, int>(1, true).Value == 123, "Second lookup failed.");
+                    Check(Count(Field(cache, "_entries")) == 1, "Second visit did not admit the root.");
+                    writer.Insert(1, 456);
+                    tx.Commit();
+                    Check(first.Select<int, int>(1, true).Value == 456, "Stale value after commit.");
+                    Check(Count(Field(cache, "_entries")) == 0, "Old root survived the epoch change.");
+
+                    for (int i = 1; i <= 80; i++)
+                    {
+                        writer.Insert(1, i);
+                        tx.Commit();
+                        Check(first.Select<int, int>(1, true).Value == i, "Wrong single-node value.");
+                    }
+                    Check(Field(cache, "_admission") == null, "One-node epochs accumulated pages.");
+
+                    // Exercise page publication with different readers sharing the same cache.
+                    var test = Call(manager, "CreateTableCache", table);
+                    try
+                    {
+                        var exchange = Type("CommittedReadNodeTableCache").GetMethod("ExchangeAdmissionTag", Instance)!
+                            .CreateDelegate<Func<long, long>>(test);
+                        const int slots = 4096;
+                        Parallel.For(0, slots, i =>
+                        {
+                            long tag = slots + i;
+                            Check(exchange(tag) == 0, "Admission slot already occupied.");
+                            Check(exchange(tag) == tag, "Lost admission stamp.");
+                        });
+                        for (int i = 0; i < slots; i++)
+                            Check(exchange(2L * slots + i) == slots + i, "Wrong collision mapping.");
+                        Call(manager, "AdvanceEpoch", test, 1L);
+                        for (int i = 0; i < slots; i++)
+                            Check(exchange(slots + i) == 0, "Stale stamp after epoch change.");
+                    }
+                    finally { Call(test, "Dispose"); }
+                }
+
+                // Disposal is also legal for tables that never admitted a node.
+                using (var tx = engine.GetTransaction())
+                {
+                    using var only = tx.InsertTable("single", 43, 0);
+                    only.Insert(1, 777);
+                    tx.Commit();
+                }
+            }
+            Check((long)Field(manager, "_retainedBytes") == 0, "Nested cache reservation leaked.");
+        }
     }
 
     internal static void EpochChurnReleasesNodes()
@@ -157,7 +448,7 @@ internal static class CommittedReadCacheLifetimeTests
             object table = Call(manager, "CreateTableCache", tree); tables.Add(table);
             for (ulong index = 0; index < 5000; index++)
             {
-                object node = Activator.CreateInstance(Type("CommittedReadNode"), Instance, null, new object[] { new ulong[257] }, null)!;
+                object node = Activator.CreateInstance(Type("CommittedReadNode"), Instance, null, new object[] { index, 0, new ulong[257] }, null)!;
                 retired ??= new WeakReference(node);
                 object key = Activator.CreateInstance(Type("CommittedReadNodeCacheKey"), Instance, null, new object[] { 0L, index }, null)!;
                 Call(manager, "Admit", table, key, node);

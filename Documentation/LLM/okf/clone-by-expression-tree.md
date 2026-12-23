@@ -54,14 +54,25 @@ clone[0].Add(3); // original[0].Count remains 2
   accessors; auto-property backing fields are copied as fields.
 - Basic values are copied and immutable strings are reused. Null input returns
   null. Delegates, including event backing fields, become null.
-- The default per-call reference map records class clones before descending into
-  fields, supporting cycles and shared class references. Bare `System.Object`
-  instances bypass map insertion, so repeated occurrences do not preserve identity;
-  boxed value-type identity is also not preserved.
-- Normally omit `copiedReferencesDict`. A custom dictionary must compare keys by
-  reference identity. Treat it as state for one graph-copy operation; reuse can
-  return an earlier clone and retain both originals and copies. Do not share it
-  concurrently.[^shared-cloner][^modern-cloner]
+- The default reference map registers class clones before descending into fields.
+  Cycles and repeated references to the same class instance are supported.
+  The .NET 8 implementation registers bare System.Object instances too.
+  Shared-source builds still create a fresh bare object per occurrence.
+  Boxed value-type identity is outside this guarantee.[^shared-cloner][^modern-cloner]
+- Normally omit the optional dictionary. If supplied, use reference equality
+  and keep it local to a single operation or related graphs. Reuse retains
+  originals and copies and returns the earlier result for known keys.
+  In .NET 8 a failed call removes new mappings while keeping prior entries.
+  Set `map[source] = replacement` to override a mapping for subsequent visits.
+  Existing clones keep their assigned fields. A pre-supplied array substitution
+  is used as is. Concurrent access to the map is unsupported.
+- The [audited .NET 8 implementation](net8-audit/findings/N140-deep-copy.md) supports arrays
+  with nonzero lower bounds. For exact Dictionary and HashSet types,
+  it reinserts copied entries when elements require deep copying and retains
+  the original comparer instance. Scalar-only containers keep their stable hashes. GetHashCode and Equals can run during
+  copying. Keep comparer state stable. If distinct keys become equal after
+  substitution, copying throws ArgumentException. Derived and custom collection
+  types still use field copying. Verify their lookup semantics separately.
 
 # Performance and production use
 

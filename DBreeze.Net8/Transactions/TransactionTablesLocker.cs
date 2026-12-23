@@ -30,20 +30,34 @@ namespace DBreeze
 
         class internSession
         {
-            public string[] tables;
             public List<string> tableList;
             public eTransactionTablesLockTypes lockType= eTransactionTablesLockTypes.EXCLUSIVE;
             public DbThreadsGator gator = null;          
         }
 
-        /// <summary>
-        /// 
-        /// </summary>
-        /// <param name="lockType"></param>
-        /// <param name="tables"></param>
-        /// <returns>false if thread grants access, false if thread is in a queue</returns>
-        public bool AddSession(eTransactionTablesLockTypes lockType, string[] tables)
-        {            
+        internal void AddSession(eTransactionTablesLockTypes lockType, string[] tables)
+        {
+            if (lockType != eTransactionTablesLockTypes.SHARED && lockType != eTransactionTablesLockTypes.EXCLUSIVE)
+                throw new ArgumentOutOfRangeException(nameof(lockType));
+
+            // Own and validate a single copy before publishing the session.
+            // A waiting thread must retry with the very same patterns.
+            var patterns = new List<string>(tables);
+            for (int i = 0; i < patterns.Count; i++)
+            {
+                if (patterns[i] == null)
+                    throw new ArgumentNullException(nameof(tables), "A table pattern cannot be null.");
+                patterns[i] = DbUserTables.UserTablePatternIsOk(patterns[i]);
+            }
+
+            while (!TryAddSession(lockType, patterns))
+            {
+                // A wakeup is a request to check all conflicts again.
+            }
+        }
+
+        private bool TryAddSession(eTransactionTablesLockTypes lockType, List<string> requestedTables)
+        {
             lock (lock_disposed)
             {
                 if (disposed)
@@ -52,21 +66,24 @@ namespace DBreeze
 
             internSession iSession = null;
             bool ret = true;
-            List<string> requestedTables = new List<string>(tables);
+            int sessionId = Environment.CurrentManagedThreadId;
 
             _sync.EnterWriteLock();
             try
             {
+                // A terminated writer can still own its session until Dispose.
+                // Reject a second session before waiting on any other thread.
+                if (_acceptedSessions.ContainsKey(sessionId))
+                    throw DBreeze.Exceptions.DBreezeException.Throw(
+                        DBreeze.Exceptions.DBreezeException.eDBreezeExceptions.TRANSACTION_NESTED_NOT_ALLOWED);
+
                 foreach (var ses in _acceptedSessions)
                 {
-                    if (DbUserTables.TableNamesIntersect(ses.Value.tableList, requestedTables))
+                    if ((ses.Value.lockType == eTransactionTablesLockTypes.EXCLUSIVE || lockType == eTransactionTablesLockTypes.EXCLUSIVE) &&
+                        DbUserTables.TableNamesIntersect(ses.Value.tableList, requestedTables))
                     {
-                       if (ses.Value.lockType == eTransactionTablesLockTypes.EXCLUSIVE || lockType == eTransactionTablesLockTypes.EXCLUSIVE)
-                        {
-                            //Lock
-                            ret = false;
-                            break;
-                        }
+                        ret = false;
+                        break;
                     }
                 }
 
@@ -75,19 +92,19 @@ namespace DBreeze
                 foreach (var ses in _waitingSessionSequence)
                 {
                     internSession xSes = null;
-                    if (ses == Environment.CurrentManagedThreadId)
+                    if (ses == sessionId)
                         break;
                     if (!_waitingSessions.TryGetValue(ses, out xSes))
                         continue;
-                    if (DbUserTables.TableNamesIntersect(xSes.tableList, requestedTables) &&
-                        (xSes.lockType == eTransactionTablesLockTypes.EXCLUSIVE || lockType == eTransactionTablesLockTypes.EXCLUSIVE))
+                    if ((xSes.lockType == eTransactionTablesLockTypes.EXCLUSIVE || lockType == eTransactionTablesLockTypes.EXCLUSIVE) &&
+                        DbUserTables.TableNamesIntersect(xSes.tableList, requestedTables))
                     {
                         ret = false;
                         break;
                     }
                 }
 
-                if (_waitingSessions.TryGetValue(Environment.CurrentManagedThreadId, out iSession))
+                if (_waitingSessions.TryGetValue(sessionId, out iSession))
                 {
                     //This session was in the waiting list once
                     if (ret)
@@ -95,8 +112,8 @@ namespace DBreeze
                         //We have to take away session from waiting list
                         iSession.gator.Dispose();
                         iSession.gator = null;
-                        _waitingSessions.Remove(Environment.CurrentManagedThreadId);
-                        _waitingSessionSequence.Remove(Environment.CurrentManagedThreadId);
+                        _waitingSessions.Remove(sessionId);
+                        _waitingSessionSequence.Remove(sessionId);
                     }
                     else
                     {
@@ -109,22 +126,21 @@ namespace DBreeze
                     iSession = new internSession()
                     {
                         lockType = lockType,
-                        tables = tables,
                         tableList = requestedTables
                     };
 
                     if (!ret)
                     {
                         iSession.gator = new DbThreadsGator(false);
-                        _waitingSessions.Add(Environment.CurrentManagedThreadId, iSession);
-                        _waitingSessionSequence.Add(Environment.CurrentManagedThreadId);
+                        _waitingSessions.Add(sessionId, iSession);
+                        _waitingSessionSequence.Add(sessionId);
                     }
                 }
 
                 if (ret)
                 {
                     //Adding into accepted sessions                    
-                    _acceptedSessions.Add(Environment.CurrentManagedThreadId, iSession);
+                    _acceptedSessions.Add(sessionId, iSession);
                 }
             }
             finally

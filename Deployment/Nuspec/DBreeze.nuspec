@@ -2,7 +2,7 @@
 <package >
   <metadata>
     <id>DBreeze</id>
-    <version>1.143.2026.1203</version>
+    <version>1.144.2026.1223</version>
     <title>DBreeze Database embedded ACID NoSql / Key Value / Object / Text Search / Multi-Parameter / Vector / ... for .NET</title>
 	<icon>images\Dbreeze.Logo.png</icon>
     <authors>Oleksiy Solovyov / Ivars Sudmalis</authors>
@@ -52,7 +52,10 @@ Made with C#</summary>
 		<file src="Deployment\bin\NET6_0\DBreeze.XML" target="lib\net6.0" />
 
 		<file src="Deployment\bin\NET8_0\DBreeze.dll" target="lib\net8.0" />
-		<file src="Deployment\bin\NET8_0\DBreeze.XML" target="lib\net8.0" />		
+		<file src="Deployment\bin\NET8_0\DBreeze.XML" target="lib\net8.0" />
+
+		<file src="Deployment\bin\NET11_0\DBreeze.dll" target="lib\net11.0" />
+		<file src="Deployment\bin\NET11_0\DBreeze.XML" target="lib\net11.0" />
 		
 		
 		<file src="Deployment\bin\NET35\DBreeze.dll" target="lib\net35" />

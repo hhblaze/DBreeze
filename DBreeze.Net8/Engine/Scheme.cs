@@ -7,6 +7,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 
 using System.IO;
@@ -28,19 +29,27 @@ namespace DBreeze
     {
         internal DBreezeEngine Engine = null;
 
-        readonly CachedTableNames cachedTableNames = new CachedTableNames();
+        // Protected by _sync_openTablesHolder. Closing an idle handle must not
+        // change the placement of a table that this engine has already opened.
+        private readonly Dictionary<string, (ulong Number, StorageRoute Route)> _bindings =
+            new(StringComparer.Ordinal);
 
         /// <summary>
         /// Flag that closes file of the table if threads don't use it for reading or writing.
         /// </summary>
         internal bool AutoCloseOpenTables = true;
 
-        const string SchemaFileName = "_DBreezeSchema";
+        // Only a successful internal restore proves why a registered table has no files.
+        // Track the number under _sync_openTablesHolder so the state follows a rename.
+        // Keep ordinary startup and on-disk schema entries unchanged.
+        private HashSet<ulong> _consumedRestoreSources;
+
+        internal const string SchemaFileName = "_DBreezeSchema";
 
         //For System Tables or Records we reserve "@@@@" sequence
         const string LastFileNumberKeyName = "@@@@LastFileNumber";
 
-        TrieSettings LTrieSettings = null;
+        FSR.SchemaSettings LTrieSettings;
         IStorage Storage = null;
         LTrie LTrie = null;
 
@@ -88,10 +97,13 @@ namespace DBreeze
         long _tableUsageVersion;
 
         public Scheme(DBreezeEngine DBreezeEngine)
+            : this(DBreezeEngine, default) { }
+
+        internal Scheme(DBreezeEngine DBreezeEngine, ReadOnlyMemory<byte> schemaIds)
         {
             Engine = DBreezeEngine;
 
-            this.OpenSchema();
+            this.OpenSchema(schemaIds);
             _idleDiskTableTimer = new Timer(SweepIdleDiskTables, null,
                 Timeout.Infinite, Timeout.Infinite);
         }
@@ -125,6 +137,9 @@ namespace DBreeze
                     tablesToDispose.Add(row.Value);
 
                 _openTablesHolder.Clear();
+                _bindings.Clear();
+                _consumedRestoreSources = null;
+                _pinnedWindowsFiles = null;
                 _idleDiskTables.Clear();
                 _idleDiskTableOrder.Clear();
                 foreach (DiskTableClose close in _closingDiskTables.Values)
@@ -353,7 +368,7 @@ namespace DBreeze
                 try
                 {
                     DurabilityTestHooks.Hit("scheme.idle-close.before-dispose|" + close.Reason + "|" + close.TableName);
-                    close.Table.Dispose();
+                    close.Table.DisposeCore(reportRemoteFailure: true);
                     DurabilityTestHooks.Hit("scheme.idle-close.after-dispose|" + close.Reason + "|" + close.TableName);
                 }
                 catch (Exception exception)
@@ -423,15 +438,11 @@ namespace DBreeze
          *  4. GetPhysicalPathToTheUserTable - File with DIrectory Settings for different tables parser (to make reside different tables in different HDDs or even network drives)
          */
 
-        private void OpenSchema()
+        private void OpenSchema(ReadOnlyMemory<byte> schemaIds)
         {
-            LTrieSettings = new TrieSettings()
-            {
-                InternalTable = true,
-                //SkipStorageBuffer = true
-            };
+            LTrieSettings = new FSR.SchemaSettings { InternalTable = true, ExpectedIds = schemaIds };
 
-            Storage = new StorageLayer(Path.Combine(Engine.MainFolder, SchemaFileName), LTrieSettings, Engine.Configuration);
+            Storage = new StorageLayer(Path.Combine(Engine.MainFolder, SchemaFileName), LTrieSettings, Engine, mode: Engine.ExistingTableMode);
 
             LTrie = new LTrie(Storage);
 
@@ -442,6 +453,265 @@ namespace DBreeze
         }
 
 
+        internal void CompleteSchemaOpen(bool registered) => LTrieSettings.CompleteOpen(registered);
+
+        private bool _placementKeyExcluded;
+
+        internal bool CheckRegisteredPlacement()
+        {
+            if (_placementKeyExcluded)
+                return false;
+
+            var row = LTrie.GetKey(DiskPlacementRecord.Key, false, false);
+            if (!row.Exists)
+                return false;
+
+            // The remote protocol cannot confirm the server's absolute disk
+            // locations. A registered schema must not silently switch routes.
+            if (Engine.Configuration.Storage == DBreezeConfiguration.eStorage.RemoteInstance)
+                throw new InvalidDataException(
+                    "This schema requires its registered local disk placement. Open it locally or " +
+                    "verify the offline move and unregister the placement before using RemoteInstance.");
+
+            byte[] expected = DiskPlacementRecord.Encode(Engine.MainFolder, Engine.TableLocations, Engine.WorkingDirectory);
+            if (!expected.AsSpan().SequenceEqual(row.GetFullValue(false)))
+                throw new InvalidDataException(
+                    "The main folder or ordered table locations differ from the registered DBreeze placement. " +
+                    "Restore the approved settings or explicitly register the move on the closed database.");
+            return true;
+        }
+
+        // This reference stays in application settings. No on-disk schema row
+        // changes, and ordinary opens never enumerate the user tables.
+        // Version 1 pins the main files only. Version 2 includes their rollback
+        // pairs. Version 3 includes the corresponding journal files as well.
+        private const int TableFileIdsSize = 3 * FSR.WindowsFileIdSize;
+
+        private static void WriteWindowsIds(string path, Span<byte> ids)
+        {
+            FSR.WriteWindowsFileId(path, ids);
+            if (ids.Length == TableFileIdsSize)
+            {
+                FSR.WriteWindowsFileId(path + ".rol", ids[FSR.WindowsFileIdSize..]);
+                FSR.WriteWindowsFileId(path + ".rhp", ids[(2 * FSR.WindowsFileIdSize)..]);
+            }
+        }
+
+        // Layouts 1-3 are stable. Version 4 inserts the queue and resources
+        // after the journal. Keep the table digest last in every version.
+        private static int ExtraSystemBytes(int version) => version switch
+        {
+            3 => TableFileIdsSize,
+            4 => 3 * TableFileIdsSize,
+            _ => 0
+        };
+
+        // Reject another database's system files before even the schema can
+        // run recovery. The exclusive file handles are checked again on open.
+        internal static bool VerifyWindowsSchema(string folder, ReadOnlyMemory<byte> expected,
+            out ReadOnlyMemory<byte> schemaIds, out ReadOnlyMemory<byte> journalIds)
+        {
+            int version = expected.IsEmpty ? 0 : expected.Span[0];
+            int idBytes = version == 1 ? FSR.WindowsFileIdSize : TableFileIdsSize;
+            int extra = ExtraSystemBytes(version);
+            if (version is < 1 or > 4 || expected.Length != 1 + idBytes + extra + SHA256.HashSizeInBytes)
+                throw new InvalidDataException("Invalid DBreeze Windows file set.");
+            schemaIds = expected.Slice(1, idBytes);
+            journalIds = version >= 3 ? expected.Slice(1 + idBytes, TableFileIdsSize) : default;
+            Span<byte> actual = stackalloc byte[idBytes];
+            WriteWindowsIds(Path.Combine(folder, SchemaFileName), actual);
+            if (!actual.SequenceEqual(schemaIds.Span))
+                throw new InvalidDataException("The DBreeze schema file differs from the approved Windows file set.");
+            if (!journalIds.IsEmpty)
+            {
+                WriteWindowsIds(Path.Combine(folder, Transactions.TransactionsJournal.JournalFileName), actual);
+                if (!actual.SequenceEqual(journalIds.Span))
+                    throw new InvalidDataException("The DBreeze transaction journal differs from the approved Windows file set.");
+            }
+            if (version == 4)
+            {
+                var auxiliary = expected.Span.Slice(1 + 2 * TableFileIdsSize, 2 * TableFileIdsSize);
+                WriteWindowsIds(Path.Combine(folder, TextSearch.TextDeferredIndexer.TableFileName), actual);
+                FSR.RequireWindowsIds(auxiliary[..TableFileIdsSize], actual);
+                WriteWindowsIds(Path.Combine(folder, DBreezeResources.TableFileName), actual);
+                FSR.RequireWindowsIds(auxiliary[TableFileIdsSize..], actual);
+            }
+            return version >= 2;
+        }
+
+        internal byte[] CaptureWindowsFileSet(byte version)
+        {
+            int idBytes = version == 1 ? FSR.WindowsFileIdSize : TableFileIdsSize;
+            int extra = ExtraSystemBytes(version);
+            byte[] result = new byte[1 + idBytes + extra + SHA256.HashSizeInBytes];
+            result[0] = version;
+            WriteWindowsIds(Path.Combine(Engine.MainFolder, SchemaFileName), result.AsSpan(1, idBytes));
+            if (extra != 0)
+                WriteWindowsIds(Path.Combine(Engine.MainFolder, Transactions.TransactionsJournal.JournalFileName),
+                    result.AsSpan(1 + idBytes, TableFileIdsSize));
+            if (version == 4)
+            {
+                WriteWindowsIds(Path.Combine(Engine.MainFolder, TextSearch.TextDeferredIndexer.TableFileName),
+                    result.AsSpan(1 + 2 * TableFileIdsSize, TableFileIdsSize));
+                WriteWindowsIds(Path.Combine(Engine.MainFolder, DBreezeResources.TableFileName),
+                    result.AsSpan(1 + 3 * TableFileIdsSize, TableFileIdsSize));
+            }
+            WriteWindowsTableDigest(result.AsSpan(1 + idBytes + extra), version >= 2);
+            return result;
+        }
+
+        internal void VerifyWindowsTables(byte[] expected, bool withRollback)
+        {
+            Span<byte> actual = stackalloc byte[SHA256.HashSizeInBytes];
+            var files = new PinnedFileSet();
+            if (expected[0] == 4)
+                files.AuxiliaryIds = expected.AsMemory(1 + 2 * TableFileIdsSize, 2 * TableFileIdsSize);
+            WriteWindowsTableDigest(actual, withRollback, files);
+            if (!actual.SequenceEqual(expected.AsSpan(^SHA256.HashSizeInBytes)))
+                throw new InvalidDataException("The registered DBreeze table files differ from the approved Windows file set.");
+            _pinnedWindowsFiles = files;
+        }
+
+        // Only OpenPinned retains identities. Table numbers survive same-location
+        // renames. Only this engine's own file creations extend the initial set.
+        private sealed class PinnedFileSet : Dictionary<ulong, byte[]>
+        {
+            internal ReadOnlyMemory<byte> AuxiliaryIds;
+        }
+        private PinnedFileSet _pinnedWindowsFiles;
+
+        private FileMode _queueMode = FileMode.OpenOrCreate;
+        private FileMode _resourcesMode = FileMode.OpenOrCreate;
+
+        // A newly provisioned schema may have neither table. Once a member of
+        // a file set is present, never assemble a new set around the old files.
+        // Check both tables before the journal or the queue can be modified.
+        // A short queue marker is recoverable only if the journal commits
+        // the queue. Pass its path to recovery for this open only.
+        internal string PrepareRegisteredAuxiliaryTables()
+        {
+            string incompleteQueueMarker = null;
+            _queueMode = Mode(TextSearch.TextDeferredIndexer.TableFileName);
+            _resourcesMode = Mode(DBreezeResources.TableFileName);
+            return incompleteQueueMarker;
+
+            FileMode Mode(string name)
+            {
+                string file = Path.Combine(Engine.MainFolder, name);
+                long length;
+                try { length = new FileInfo(file).Length; }
+                catch (FileNotFoundException)
+                {
+                    if (_pinnedWindowsFiles != null && !_pinnedWindowsFiles.AuxiliaryIds.IsEmpty ||
+                        Present(file + ".rol") || Present(file + ".rhp"))
+                        throw;
+                    return FileMode.CreateNew;
+                }
+                if (length < TrieSettings.DefaultRootSize)
+                    throw new InvalidDataException("Incomplete DBreeze table: " + file);
+                _ = new FileInfo(file + ".rol").Length;
+                string marker = file + ".rhp";
+                if (new FileInfo(marker).Length is > 0 and < sizeof(long))
+                {
+                    // Resources never participate in a journal decision.
+                    if (name == DBreezeResources.TableFileName)
+                        throw new InvalidDataException($"Incomplete DBreeze rollback marker: '{marker}'.");
+                    incompleteQueueMarker = marker;
+                }
+                return FileMode.Open;
+            }
+
+            static bool Present(string file)
+            {
+                try { _ = File.GetAttributes(file); return true; }
+                catch (FileNotFoundException) { return false; }
+            }
+        }
+
+        internal TrieSettings AuxiliarySettings(string name, out FileMode mode)
+        {
+            if (_pinnedWindowsFiles == null || _pinnedWindowsFiles.AuxiliaryIds.IsEmpty)
+            {
+                mode = name == DBreezeResources.TableFileName ? _resourcesMode : _queueMode;
+                return new TrieSettings { InternalTable = true };
+            }
+            int offset = name switch
+            {
+                TextSearch.TextDeferredIndexer.TableFileName => 0,
+                DBreezeResources.TableFileName => TableFileIdsSize,
+                _ => throw new ArgumentOutOfRangeException(nameof(name))
+            };
+            mode = FileMode.Open;
+            return new FSR.RetainedSystemSettings
+            {
+                InternalTable = true,
+                ExpectedIds = _pinnedWindowsFiles.AuxiliaryIds.Slice(offset, TableFileIdsSize)
+            };
+        }
+
+        private TrieSettings UserTableSettings(ulong number) =>
+            _pinnedWindowsFiles != null && _pinnedWindowsFiles.TryGetValue(number, out var ids)
+                ? new FSR.PinnedSettings(ids) : new TrieSettings();
+
+        private TrieSettings NewTableSettings(StorageRoute route) =>
+            _pinnedWindowsFiles != null && route.Storage == DBreezeConfiguration.eStorage.DISK
+                ? new FSR.PinnedSettings(new byte[Engine.PinTableRollbackFiles ? TableFileIdsSize : FSR.WindowsFileIdSize])
+                : new TrieSettings();
+
+        private void CheckPinnedTable(StorageRoute route, ulong number)
+        {
+            if (_pinnedWindowsFiles == null || !_pinnedWindowsFiles.TryGetValue(number, out var expected) ||
+                _consumedRestoreSources?.Contains(number) == true)
+                return;
+
+            Span<byte> actual = stackalloc byte[TableFileIdsSize];
+            actual = actual[..expected.Length];
+            WriteWindowsIds(route.StoragePath(number), actual);
+            FSR.RequireWindowsIds(expected, actual);
+        }
+
+        private void WriteWindowsTableDigest(Span<byte> destination, bool withRollback,
+            Dictionary<ulong, byte[]> opening = null)
+        {
+            _sync_openTablesHolder.EnterReadLock();
+            try
+            {
+                using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                int idBytes = withRollback ? TableFileIdsSize : FSR.WindowsFileIdSize;
+                Span<byte> fields = stackalloc byte[sizeof(int) + sizeof(ulong) + idBytes];
+                // The schema trie provides stable byte order. Include the name
+                // and number so even a rename of the same file needs approval.
+                foreach (var row in LTrie.IterateForwardStartsWith("@ut"u8.ToArray(), true, false))
+                {
+                    string name = DbUserTables.NameEncoding.GetString(row.Key, 3, row.Key.Length - 3);
+                    var route = ConfiguredRoute(name);
+                    if (route.Storage == DBreezeConfiguration.eStorage.MEMORY)
+                        continue;
+
+                    ulong number = ReadTableFileNumber(row.GetFullValue(true));
+                    BinaryPrimitives.WriteInt32LittleEndian(fields, row.Key.Length);
+                    BinaryPrimitives.WriteUInt64LittleEndian(fields[sizeof(int)..], number);
+                    if (_consumedRestoreSources?.Contains(number) == true)
+                        throw new FileNotFoundException("Restore source already consumed.", route.StoragePath(number));
+                    var ids = fields[(sizeof(int) + sizeof(ulong))..];
+                    WriteWindowsIds(route.StoragePath(number), ids);
+                    if (opening != null)
+                        opening.Add(number, ids.ToArray());
+                    else if (_pinnedWindowsFiles != null && _pinnedWindowsFiles.TryGetValue(number, out var previous))
+                    {
+                        // A new reference must not accidentally approve a file
+                        // changed behind the engine since this session began.
+                        if (ids.Length < previous.Length) CheckPinnedTable(route, number);
+                        else FSR.RequireWindowsIds(previous, ids[..previous.Length]);
+                    }
+                    digest.AppendData(fields);
+                    digest.AppendData(row.Key);
+                }
+                digest.GetHashAndReset(destination);
+            }
+            finally { _sync_openTablesHolder.ExitReadLock(); }
+        }
+
         private void ReadUserLastFileNumber()
         {
             byte[] btKeyName = Encoding.UTF8.GetBytes(LastFileNumberKeyName);
@@ -451,6 +721,9 @@ namespace DBreeze
             {
                 byte[] fullValue = row.GetFullValue(true);
                 LastFileNumber = fullValue.To_UInt64_BigEndian();
+                // Both metadata keys start with @@@@. A lone counter already
+                // occupies that leaf. Don't fetch it again over RemoteInstance.
+                _placementKeyExcluded = LTrie.rn.ShareCachedLeaf(btKeyName, DiskPlacementRecord.Key);
             }
         }
 
@@ -475,69 +748,32 @@ namespace DBreeze
         }
 
         /// <summary>
-        /// ONLY FOR INTERNAL NEEDS, lock must be handeled by outer procedure.
-        /// Users must use GetTablePathFromTableName.
-        /// Transactions Journal after start will try to delete RollbackFiles of the finished transactions.
-        /// For this it needs to know exact pathes.
-        /// For now all tables stored in one folder. Later we will have extra config file which lets to reside
-        /// some of tables in the other folders.
-        /// This function is an access globalizer to physical file locations by userTableName.
-        /// !!!!TRAnJRNL, WHEN RESTORES ROLLBACK, MUST REFER TO Scheme trie settings in the future, FOR NOW DEFAULT
+        /// Resolve the schema entry for recovery or deletion under the caller's lock.
+        /// The number identifies the table in the archive independently of its local path.
         /// </summary>
-        /// <param name="userTableName"></param>
-        /// <returns></returns>
-        internal string GetPhysicalPathToTheUserTable(string userTableName)
+        private bool TryGetTableFile(string userTableName, out StorageRoute route, out ulong number)
         {
             try
             {
-                byte[] btTableName = GetUserTableNameAsByte(userTableName);
-                ulong fileName = 0;
-
-
-                //Getting file name
-                LTrieRow row = LTrie.GetKey(btTableName, false, false);
-
-                if (row.Exists)
+                if (_bindings.TryGetValue(userTableName ?? String.Empty, out var bound))
                 {
-                    byte[] fullValue = row.GetFullValue(true);
-                    fileName = ReadTableFileNumber(fullValue);
+                    route = bound.Route;
+                    number = bound.Number;
+                    return true;
                 }
-                else
-                    return String.Empty;
 
-
-                //Getting folder
-
-                //For now returns path inside working folder, later re-make, take into consideration mapping of DB to tother folders.
-
-                string alternativeTableLocation = String.Empty;
-
-                if (CheckAlternativeTableLocationsIntersections(userTableName, out alternativeTableLocation))
+                LTrieRow row = LTrie.GetKey(GetUserTableNameAsByte(userTableName), false, false);
+                if (!row.Exists)
                 {
-                    if (alternativeTableLocation == String.Empty)
-                    {
-                        //In memory table
-                        //return Path.Combine(Engine.MainFolder, fileName.ToString());
-                        return "MEMORY";
-                    }
-                    else
-                    {
-                        //returning alternative folder + fileName
-                        return Path.Combine(alternativeTableLocation, fileName.ToString());
-                    }
+                    route = default;
+                    number = 0;
+                    return false;
                 }
-                else
-                {
-                    //Standard path (Dbreeze mainFolder + fileName)
-                    return Path.Combine(Engine.MainFolder, fileName.ToString());
-                }
+                route = ConfiguredRoute(userTableName);
+                number = ReadTableFileNumber(row.GetFullValue(true));
+                return true;
             }
-            //catch (System.Threading.ThreadAbortException ex)
-            //{
-            //    //We don'T make DBisOperable = false;
-            //    throw ex;
-            //}
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not EncoderFallbackException)
             {
                 this.Engine.DBisOperable = false;
                 this.Engine.DBisOperableReason = "GetPhysicalPathToTheUserTable";
@@ -546,85 +782,243 @@ namespace DBreeze
             }
         }
 
-        /// <summary>
-        /// Opens an existing user table only to let its storage restore a committed rollback.
-        /// Uses the same storage override decision as the normal table-opening path.
-        /// Returns null for removed and in-memory tables.
-        /// </summary>
-        internal LTrie OpenTableForCommittedRecovery(string userTableName)
+        // Planning must not open storage. Opening a committed participant can
+        // clear its rollback marker, even if a later name cannot be resolved.
+        internal readonly struct CommittedRecoveryTable
         {
-            string physicalPath = GetPhysicalPathToTheUserTable(userTableName);
-            if (physicalPath == String.Empty || physicalPath == "MEMORY")
-                return null;
+            private readonly string _name;
+            private readonly string _path;
+            private readonly DBreezeConfiguration.eStorage _storage;
+            private readonly TrieSettings _settings;
 
-            TrieSettings settings = new TrieSettings
-            {
-                RollbackRecovery = RollbackRecoveryIntent.FinalizeJournalCommitted
-            };
-            string alternativeTableLocation;
-            if (CheckAlternativeTableLocationsIntersections(userTableName, out alternativeTableLocation))
-            {
-                if (alternativeTableLocation == String.Empty)
-                    return null;
+            private readonly bool _requiredDisk;
+            private readonly bool _requireFiles;
+            private readonly (ulong Number, StorageRoute Route) _binding;
 
-                settings.StorageWasOverriden = true;
-                settings.AlternativeTableStorageType = DBreezeConfiguration.eStorage.DISK;
-                settings.AlternativeTableStorageFolder = alternativeTableLocation;
+            // The queue is an internal file. A user table with the same name is unrelated.
+            internal CommittedRecoveryTable(Scheme schema)
+            {
+                _name = TextSearch.TextDeferredIndexer.TableFileName;
+                _path = Path.Combine(schema.Engine.MainFolder, _name);
+                _storage = schema.Engine.Configuration.Storage;
+                _requiredDisk = _storage == DBreezeConfiguration.eStorage.DISK;
+                if (_storage == DBreezeConfiguration.eStorage.RemoteInstance)
+                    _settings = new RemoteRecoverySettings { InternalTable = true };
+                else
+                {
+                    _settings = schema.AuxiliarySettings(_name, out FileMode mode);
+                    _requireFiles = mode == FileMode.Open;
+                }
+                _settings.RollbackRecovery = RollbackRecoveryIntent.FinalizeJournalCommitted;
             }
 
-            IStorage storage = new StorageLayer(physicalPath, settings, Engine.Configuration);
-            LTrie trie = new LTrie(storage);
-            trie.TableName = userTableName;
-            return trie;
+            internal CommittedRecoveryTable(Scheme schema, string name, char? expectedStore, string expectedFile)
+            {
+                _name = name;
+                if (!schema.TryGetTableFile(name, out var route, out var number))
+                    throw new InvalidDataException(
+                        $"Committed transaction table '{name}' is missing from the DBreeze schema.");
+
+                _binding = (number, route);
+                _path = route.PathFor(number);
+                _storage = route.Storage;
+                // Only dbreezeClientFiles supplies file tokens without a local
+                // store list. Legacy remote decisions have neither attribute.
+                bool client = expectedStore == null && expectedFile != null;
+                if (client && schema.Engine.Configuration.Storage != DBreezeConfiguration.eStorage.RemoteInstance)
+                    throw new InvalidDataException("A remote decision requires the original remote configuration.");
+                _requireFiles = _storage == DBreezeConfiguration.eStorage.DISK &&
+                    (client || schema.Engine.ExistingTableMode == FileMode.Open);
+                _requiredDisk = expectedStore == 'D' || (client && _storage == DBreezeConfiguration.eStorage.DISK);
+                if ((_requiredDisk && _storage != DBreezeConfiguration.eStorage.DISK) ||
+                    (expectedStore == 'M' && _storage != DBreezeConfiguration.eStorage.MEMORY))
+                    throw new InvalidDataException(
+                        $"Storage changed for committed transaction table '{name}'. Restore its original configuration.");
+                // Validate every decision before checking or opening any participant.
+                if (expectedFile != null)
+                {
+                    string actual = _storage switch
+                    {
+                        DBreezeConfiguration.eStorage.MEMORY => "-",
+                        DBreezeConfiguration.eStorage.RemoteInstance => number.ToString(),
+                        _ => client ? FSR.ClientJournalFile(_path) : FSR.JournalFile(schema.Engine.MainFolder, _path)
+                    };
+                    if (expectedFile != actual)
+                        throw new InvalidDataException(
+                            $"File location changed for committed transaction table '{name}'. Restore its original placement.");
+                }
+                if (_storage != DBreezeConfiguration.eStorage.MEMORY)
+                {
+                    _settings = _storage == DBreezeConfiguration.eStorage.RemoteInstance
+                        ? new RemoteRecoverySettings() : schema.UserTableSettings(number);
+                    _settings.RollbackRecovery = RollbackRecoveryIntent.FinalizeJournalCommitted;
+                    route.Configure(_settings, schema.Engine.Configuration.Storage);
+                }
+            }
+
+            internal bool HasNoDiskFiles()
+            {
+                if (_storage != DBreezeConfiguration.eStorage.DISK || FSR.HasCommittedData(_path, _settings, _requireFiles))
+                    return false;
+
+                // Only an unmarked decision can refer to an already transferred donor.
+                if (_requiredDisk)
+                    throw new FileNotFoundException($"Missing committed transaction table '{_name}'.", _path);
+                return true;
+            }
+
+            internal void CheckRemoteFile(Scheme schema, ref bool? supportsCheck)
+            {
+                if (_settings is RemoteRecoverySettings remote)
+                    remote.CheckFile(schema.Engine.RemoteTransport, _path, ref supportsCheck);
+            }
+
+            internal void FinalizeCommit(Scheme schema)
+            {
+                // A registered memory table has no durable rollback to finish.
+                if (_storage == DBreezeConfiguration.eStorage.MEMORY)
+                    return;
+
+                using (var table = schema.OpenUserTree(_path, _settings, restoreSource: false,
+                    mode: _requireFiles ? FileMode.Open : FileMode.OpenOrCreate))
+                    table.TableName = _name;
+
+                // Recovery is the first open of this user table. Keep the route
+                // that was actually finalized, even after this handle is closed.
+                // The internal text queue has no user schema binding.
+                if (_settings.InternalTable)
+                    return;
+                schema._sync_openTablesHolder.EnterWriteLock();
+                try { schema._bindings.TryAdd(_name ?? String.Empty, _binding); }
+                finally { schema._sync_openTablesHolder.ExitWriteLock(); }
+            }
         }
 
-
         /// <summary>
-        /// Returns physical path to the table file, if table doesn't exists in the Scheme returns String.Empty
+        /// Returns the path selected on first open, or the configured path for an
+        /// unopened table. An explicit memory rule returns "MEMORY". Missing names return an empty string.
         /// </summary>
-        /// <param name="userTableName"></param>
-        /// <returns></returns>
-        public string GetTablePathFromTableName(string userTableName)
-        {
-            //For user usage
+        public string GetTablePathFromTableName(string userTableName) => LookupTablePath(userTableName, false);
 
+        // A missing destination has no published path. Predict it before touching
+        // either participant, then recheck the actual allocation under the write lock.
+        internal string GetRestoreDestinationPath(string name) => LookupTablePath(name, true);
+
+        // A path to this engine's own table would skip donor synchronization,
+        // detachment and the consumed-number check on its next access.
+        internal void RequireExternalRestoreSource(string newTableFullPath)
+        {
+            ReadOnlySpan<char> file = Path.GetFileName(newTableFullPath.AsSpan());
+            if (file.EndsWith(".rol", StringComparison.OrdinalIgnoreCase) ||
+                file.EndsWith(".rhp", StringComparison.OrdinalIgnoreCase))
+                file = file[..^4];
+            if (file.IsEmpty || file[0] == '0' || !UInt64.TryParse(file,
+                System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out ulong number))
+                return;
+
+            var source = new StorageRoute(DBreezeConfiguration.eStorage.DISK,
+                Path.GetDirectoryName(newTableFullPath), false);
             _sync_openTablesHolder.EnterReadLock();
             try
             {
-                byte[] btTableName = GetUserTableNameAsByte(userTableName);
+                if (number > LastFileNumber)
+                    return;
 
-                LTrieRow row = LTrie.GetKey(btTableName, true, false);
-
-                if (!row.Exists)
+                // Rules can change after a table was closed. Its bound route
+                // still wins, even if its old directory no longer has a rule.
+                foreach (var binding in _bindings)
                 {
-                    return String.Empty;
+                    if (binding.Value.Number != number)
+                        continue;
+                    if (SameFolder(binding.Value.Route))
+                        throw LocalDonor(binding.Key);
+                    return;
                 }
 
-                byte[] fullValue = row.GetFullValue(true);
-                ulong fileName = ReadTableFileNumber(fullValue);
-
-                string alternativeTableLocation = String.Empty;
-
-                if (CheckAlternativeTableLocationsIntersections(userTableName, out alternativeTableLocation))
+                // A number outside the main folder can only belong to an
+                // unbound disk table matching an override. Seek directly to
+                // the shared literal prefix without opening unrelated folders.
+                var locations = Engine.TableLocations;
+                byte[] prefix;
+                if (!SameFolder(new StorageRoute(Engine.Configuration.Storage, Engine.MainFolder, false)))
                 {
-                    if (alternativeTableLocation == String.Empty)
-                        return "MEMORY";
-                    else
-                        return Path.Combine(alternativeTableLocation, fileName.ToString());
+                    if (locations.Count == 0)
+                        return;
+                    prefix = ExternalTablePrefix(locations);
+                    if (prefix == null)
+                        return;
                 }
                 else
+                    prefix = "@ut"u8.ToArray();
+
+                foreach (var row in LTrie.IterateForwardStartsWith(prefix, true, false))
                 {
-                    return Path.Combine(Engine.MainFolder, fileName.ToString());
+                    if (ReadTableFileNumber(row.GetFullValue(true)) != number)
+                        continue;
+                    string name = DbUserTables.NameEncoding.GetString(row.Key, 3, row.Key.Length - 3);
+                    if (locations.Count == 0 || SameFolder(ConfiguredRoute(name, locations)))
+                        throw LocalDonor(name);
+                    return;
                 }
+            }
+            finally { _sync_openTablesHolder.ExitReadLock(); }
+
+            bool SameFolder(StorageRoute route) =>
+                route.Storage == DBreezeConfiguration.eStorage.DISK &&
+                (source.Equals(route) || (OperatingSystem.IsWindows() &&
+                    FSR.SameWindowsDirectory(source.Directory, route.Directory)));
+
+            static ArgumentException LocalDonor(string name) => new ArgumentException(
+                "The source belongs to this database. Use table name '" + name +
+                "' with sourceTableBelongsToEngine: true.", "newTableFullPath");
+        }
+
+        private byte[] ExternalTablePrefix(Dictionary<string, string> locations)
+        {
+            // Table names cannot contain wildcards. Ignore memory rules and
+            // keep only the literal part shared by every possible disk rule.
+            string first = null;
+            int length = 0;
+            foreach (var rule in locations)
+            {
+                if (rule.Value == String.Empty)
+                    continue;
+                if (first == null)
+                {
+                    first = rule.Key;
+                    length = first.AsSpan().IndexOfAny('*', '$', '#');
+                    if (length < 0) length = first.Length;
+                }
+                else
+                    length = first.AsSpan(0, length).CommonPrefixLength(rule.Key.AsSpan());
+                if (length == 0) break;
+            }
+            if (first == null) return null;
+            // Stop before surrogates. A shared UTF-16 prefix can end in
+            // half a pair and user-provided masks may not be valid UTF-16.
+            int surrogate = first.AsSpan(0, length).IndexOfAnyInRange('\uD800', '\uDFFF');
+            if (surrogate >= 0) length = surrogate;
+            return GetUserTableNameAsByte(first[..length]);
+        }
+
+        private string LookupTablePath(string userTableName, bool includeNextNumber)
+        {
+            _sync_openTablesHolder.EnterReadLock();
+            try
+            {
+                if (_bindings.TryGetValue(userTableName ?? String.Empty, out var bound))
+                    return bound.Route.PathFor(bound.Number);
+
+                LTrieRow row = LTrie.GetKey(GetUserTableNameAsByte(userTableName), true, false);
+                if (!row.Exists)
+                    return includeNextNumber ? ConfiguredRoute(userTableName).StoragePath(checked(LastFileNumber + 1)) : String.Empty;
+                return ConfiguredRoute(userTableName).PathFor(ReadTableFileNumber(row.GetFullValue(true)));
             }
             finally
             {
                 _sync_openTablesHolder.ExitReadLock();
             }
-
         }
-
-
 
         /// <summary>
         /// Adds static prefix to all user table names, to
@@ -635,26 +1029,25 @@ namespace DBreeze
         private byte[] GetUserTableNameAsByte(string tableName)
         {
             tableName ??= String.Empty;
-            byte[] result = new byte[3 + Encoding.UTF8.GetByteCount(tableName)];
+            byte[] result = new byte[3 + DbUserTables.NameEncoding.GetByteCount(tableName)];
             result[0] = (byte)'@';
             result[1] = (byte)'u';
             result[2] = (byte)'t';
-            Encoding.UTF8.GetBytes(tableName.AsSpan(), result.AsSpan(3));
+            DbUserTables.NameEncoding.GetBytes(tableName.AsSpan(), result.AsSpan(3));
             return result;
         }
 
-        private string GetUserTableNameAsString(string tableName)
+        internal string GetUserTableNameAsString(string tableName)
         {
             return "@ut" + tableName;
         }
 
         /// <summary>
-        /// Returns table for READ, WRITE FUNC
+        /// Acquires the table and registers its release with the transaction.
         /// </summary>
-        /// <param name="userTableName"></param>
-        /// <returns></returns>
-        internal LTrie GetTable(string userTableName)
+        internal LTrie GetTable(string userTableName, Transactions.Transaction owner, bool restoreSource = false, bool existingOnly = false, string restoreFrom = null)
         {
+            string schemaKey = GetUserTableNameAsString(userTableName);
             for (;;)
             {
                 if (Volatile.Read(ref _disposed) != 0)
@@ -663,7 +1056,13 @@ namespace DBreeze
                 long observedVersion = Volatile.Read(ref _tableUsageVersion);
                 try
                 {
-                    return GetTableOnce(userTableName);
+                    LTrie table = GetTableOnce(userTableName, schemaKey, restoreSource, existingOnly, restoreFrom);
+                    if (table != null)
+                    {
+                        DurabilityTestHooks.Hit("scheme.open.before-register");
+                        owner.AddOpenTable(schemaKey);
+                    }
+                    return table;
                 }
                 catch (RetryDiskTableCloseException)
                 {
@@ -672,9 +1071,8 @@ namespace DBreeze
             }
         }
 
-        private LTrie GetTableOnce(string userTableName)
+        private LTrie GetTableOnce(string userTableName, string tableName, bool restoreSource, bool existingOnly, string restoreFrom)
         {
-            string tableName = GetUserTableNameAsString(userTableName);
 
             //TODO pattern based mapping If table doesn't exist we create it with properties which could be supplied after db init as regex theme.
 
@@ -703,12 +1101,17 @@ namespace DBreeze
                     throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.DB_IS_NOT_OPERABLE,
                         "Closing table " + tableName + " failed.", closeFailure);
                 }
+
+                // A miss must stay read-only. Avoid serializing ordinary negative lookups.
+                if (existingOnly && !LTrie.GetKey(GetUserTableNameAsByte(userTableName), true, true).Exists)
+                    return null;
             }
             finally
             {
                 _sync_openTablesHolder.ExitReadLock();
             }
 
+            DurabilityTestHooks.Hit("scheme.open.before-recheck");
             // Keep the legacy slow path for creation, including its write-lock recheck.
             _sync_openTablesHolder.EnterUpgradeableReadLock();
             try
@@ -745,139 +1148,88 @@ namespace DBreeze
 
 
 
-                    byte[] btTableName = GetUserTableNameAsByte(userTableName);
-
-                    //Trying to get fileName from cache
-                    fileName = this.cachedTableNames.GetFileName(tableName);
-                    // LTrieRow row = null;
-                    bool tableExists = false;
-
-                    if (fileName == 0)
+                    string key = userTableName ?? String.Empty;
+                    bool known = _bindings.TryGetValue(key, out var bound);
+                    byte[] newTableKey = null;
+                    bool consumed = false;
+                    StorageRoute route;
+                    if (known)
                     {
+                        fileName = bound.Number;
+                        route = bound.Route;
+                        // A read must not turn a consumed donor into a valid empty
+                        // source for a second restore. A writer may reuse the number.
+                        consumed = _consumedRestoreSources?.Contains(fileName) == true;
+                        if (existingOnly && consumed)
+                            return null;
+                    }
+                    else
+                    {
+                        byte[] btTableName = GetUserTableNameAsByte(userTableName);
                         LTrieRow row = LTrie.GetKey(btTableName, false, false);
-
-
-                        if (row.Exists)
-                        {
-                            tableExists = true;
-
-                            byte[] fullValue = row.GetFullValue(false);
-                            fileName = ReadTableFileNumber(fullValue);
-                        }
-                        else
-                        {
-                            tableExists = false;
-                            //Creating new table.
-
-                            //Checking table name validity
-
-                            //this will throw exception, if not valid
-                            DbUserTables.UserTableNameIsOk(userTableName);
-
-
-                            //Creating such table and renewing LastFileNumber counter
-
-                            //Adding to LastFileNumber
-                            LastFileNumber++;
-
-
-                            ////Deleting physical files related to the table, if they existed - normally they should not
-                            //DeleteAllReleatedTableFiles(Path.Combine(Engine.MainFolder, LastFileNumber.ToString()));
-
-                            byte[] lft = LastFileNumber.To_8_bytes_array_BigEndian();
-
-                            //Writing this number to Schema file
-                            LTrie.Add(Encoding.UTF8.GetBytes(LastFileNumberKeyName), lft);
-
-                            //Creating table self and writing to Schema file
-
-                            LTrie.Add(btTableName, CreateTableSchemaValue(LastFileNumber));
-
-                            //Committing both records
-                            LTrie.Commit();
-
-                            fileName = LastFileNumber;
-
-                            this.cachedTableNames.Add(tableName, fileName);
-                        }
-                    }
-                    else
-                        tableExists = true;
-
-                    //Creating LTrie, adding it to _openTablesHolder
-
-                    //Seeting up Trie TableName, OTHER SETTINGS
-
-                    TrieSettings ts = new TrieSettings();
-                    IStorage storage = null;
-
-
-                    ////Checking if default Flusg Disk behaviour was overriden
-                    //ts.DiskFlushBehaviour = Engine.Configuration.DiskFlushBehaviour;
-                    ////Checking if we have alternative DiskFlush behaviour
-                    //foreach (var pattern in Engine.Configuration.AlternativeDiskFlushBehaviour)
-                    //{
-                    //    //pattern.Key
-                    //    if (DbUserTables.PatternsIntersect(pattern.Key, userTableName))
-                    //    {
-
-                    //        ts.DiskFlushBehaviour = pattern.Value;
-                    //        break;
-                    //    }
-                    //}
-
-                    string alternativeTableLocation = String.Empty;
-
-                    if (CheckAlternativeTableLocationsIntersections(userTableName, out alternativeTableLocation))
-                    {
-                        ts.StorageWasOverriden = true;
-
-                        if (alternativeTableLocation == String.Empty)
-                        {
-                            ts.AlternativeTableStorageType = DBreezeConfiguration.eStorage.MEMORY;
-
-                            storage = new StorageLayer(Path.Combine(Engine.MainFolder, fileName.ToString()), ts, Engine.Configuration);
-                        }
-                        else
-                        {
-                            ts.AlternativeTableStorageType = DBreezeConfiguration.eStorage.DISK;
-                            ts.AlternativeTableStorageFolder = alternativeTableLocation;
-
-                            DirectoryInfo diAlt = new DirectoryInfo(alternativeTableLocation);
-                            if (!diAlt.Exists)
-                                diAlt.Create();
-
-                            if (!tableExists)
-                            {
-                                //Deleting physical files related to the table, if they existed - normally they should not
-                                DeleteAllReleatedTableFiles(Path.Combine(ts.AlternativeTableStorageFolder, LastFileNumber.ToString()));
-                            }
-
-                            storage = new StorageLayer(Path.Combine(ts.AlternativeTableStorageFolder, fileName.ToString()), ts, Engine.Configuration);
-                        }
-                    }
-                    else
-                    {
+                        bool tableExists = row.Exists;
                         if (!tableExists)
                         {
-                            //Deleting physical files related to the table, if they existed - normally they should not
-                            DeleteAllReleatedTableFiles(Path.Combine(Engine.MainFolder, LastFileNumber.ToString()));
+                            // A reader must not republish a name removed during lock promotion.
+                            if (existingOnly)
+                                return null;
+                            DbUserTables.UserTableNameIsOk(userTableName);
+                            if (restoreSource)
+                                throw new FileNotFoundException("Source table is not registered: " + userTableName);
                         }
 
-                        storage = new StorageLayer(Path.Combine(Engine.MainFolder, fileName.ToString()), ts, Engine.Configuration);
+                        // Validate the selected rule before allocating a number or publishing the name.
+                        route = ConfiguredRoute(userTableName);
+                        if (tableExists)
+                            fileName = ReadTableFileNumber(row.GetFullValue(false));
+                        else
+                        {
+                            LTrieRootNode.ValidateKeyLength(btTableName);
+                            newTableKey = btTableName;
+                        }
                     }
 
-                    //storage = new StorageLayer(Path.Combine(Engine.MainFolder, fileName.ToString()), ts, Engine.Configuration);
+                    if (restoreFrom != null && newTableKey != null)
+                    {
+                        // Other table creations may have advanced the counter during validation.
+                        // Reject a conflict before creating directories, reserving or resetting files.
+                        _ = new FSR.RestoreFiles(restoreFrom, route.StoragePath(checked(LastFileNumber + 1)));
+                    }
 
-                    LTrie trie = new LTrie(storage);
+                    TrieSettings ts = newTableKey == null ? UserTableSettings(fileName) : NewTableSettings(route);
+                    route.Configure(ts, Engine.Configuration.Storage);
+                    // A registered name can outlive a detached volume. Opening it
+                    // must not create a replacement directory or any of its files.
+                    FileMode mode = FileMode.OpenOrCreate;
+                    if (route.Storage == DBreezeConfiguration.eStorage.DISK)
+                    {
+                        if (newTableKey == null)
+                            mode = Engine.ExistingTableMode;
+                        if (route.Alternative && mode == FileMode.OpenOrCreate && !restoreSource)
+                            Directory.CreateDirectory(route.Directory);
+                        if (consumed)
+                        {
+                            // The schema still owns this name, but Restore moved its files.
+                            // Another database may since have allocated the same number.
+                            string path = route.StoragePath(fileName);
+                            if (restoreSource)
+                                throw new FileNotFoundException("Restore source already consumed.", path);
+                            if (HasTableFiles(path))
+                                throw new IOException("Files already exist for a consumed restore source: " + path);
+                            mode = FileMode.CreateNew;
+                        }
+                    }
 
-                    //Setting LTrie user table name
+                    LTrie trie = newTableKey == null
+                        ? OpenUserTree(route.StoragePath(fileName), ts, restoreSource, mode)
+                        : CreateUserTree(newTableKey, route, ts, out fileName);
                     trie.TableName = userTableName;
 
-                    //_openTablesHolder.Add(tableName, trie);
-
-                    //Automatically increased usage in OpenTable constructor
                     _openTablesHolder.Add(tableName, new OpenTable(trie));
+                    if (!known)
+                        _bindings.Add(key, (fileName, route));
+                    else if (!existingOnly)
+                        _consumedRestoreSources?.Remove(fileName);
 
                     return trie;
                 }
@@ -887,6 +1239,11 @@ namespace DBreeze
                 }
             }
             catch (RetryDiskTableCloseException)
+            {
+                throw;
+            }
+            catch (Exception error) when ((restoreSource && error is FileNotFoundException or InvalidDataException)
+                || (restoreFrom != null && error is ArgumentException { ParamName: "newTableFullPath" }))
             {
                 throw;
             }
@@ -900,31 +1257,115 @@ namespace DBreeze
             }
         }
 
-        /// <summary>
-        /// Checks if in configuration was supplied alternative path for table location.
-        /// Returns true if intersection was found.
-        /// Alternative Path equals to String.Empty - locate in Memory
-        /// </summary>
-        /// <param name="userTableName"></param>
-        /// <param name="alternativePath"></param>
-        /// <returns></returns>
-        internal bool CheckAlternativeTableLocationsIntersections(string userTableName, out string alternativePath)
+        private LTrie OpenUserTree(string path, TrieSettings settings, bool restoreSource, FileMode mode = FileMode.OpenOrCreate)
         {
-            alternativePath = String.Empty;
-
-            foreach (var pattern in Engine.Configuration.AlternativeTablesLocations)
+            var storage = new StorageLayer(path, settings, Engine, restoreSource, userTable: !settings.InternalTable, mode: mode);
+            try
             {
-                //pattern.Key
-                if (DbUserTables.PatternsIntersect(pattern.Key, userTableName))
-                {
-                    alternativePath = pattern.Value;
-                    return true;
-                }
+                return new LTrie(storage);
             }
-
-            return false;
+            catch
+            {
+                // Storage opened, but the root could not be read. No owner will dispose it.
+                try { storage.Table_Dispose(); }
+                catch { }
+                throw;
+            }
         }
 
+        private static bool HasTableFiles(string path) =>
+            Path.Exists(path) || Path.Exists(path + ".rol") || Path.Exists(path + ".rhp");
+
+        // Called only for a new name, under the schema write lock. A number can
+        // outlive a failed open, but no reader may see a name without a root.
+        private LTrie CreateUserTree(byte[] key, StorageRoute route, TrieSettings settings, out ulong number)
+        {
+            bool remote = route.Storage == DBreezeConfiguration.eStorage.RemoteInstance;
+            if (remote)
+                DBreeze.Storage.RemoteInstance.RemoteInstanceCommander.ValidateCommunicator(Engine.RemoteTransport);
+
+            number = checked(LastFileNumber + 1);
+            string path = route.StoragePath(number);
+            bool disk = route.Storage == DBreezeConfiguration.eStorage.DISK;
+            // Another schema can allocate the same number in a shared folder.
+            // Report a conflict before creating even a missing member of the set.
+            if (disk && HasTableFiles(path))
+            {
+                CommitTableDefinition(number, null, writeNumber: true);
+                throw new IOException("Cannot create a table because its file number is already in use: " + path);
+            }
+
+            // MSR does not write table data to the physical backup. A standalone
+            // reset for its number would delete a file without restoring any data.
+            bool backupReset = route.Storage != DBreezeConfiguration.eStorage.MEMORY
+                && Engine.Configuration.Backup.IsActive;
+
+            // Reserve before a remote Open or a backup reset. On disk, emit the
+            // reset only after acquiring all three new files, before writing the root.
+            bool reserve = remote || backupReset;
+            if (reserve)
+            {
+                CommitTableDefinition(number, null, writeNumber: true);
+                if (backupReset && !disk)
+                    RecordBackupReset(number);
+            }
+
+            DurabilityTestHooks.Hit("scheme.create.before-new-files");
+            LTrie tree = OpenUserTree(path, settings, restoreSource: false, mode: disk ? FileMode.CreateNew : FileMode.OpenOrCreate);
+            bool tracked = false;
+            try
+            {
+                // CreateNew has filled the IDs from the exclusive handles. Track
+                // them under the schema lock before publishing the name.
+                if (settings is FSR.PinnedSettings pin)
+                {
+                    _pinnedWindowsFiles.Add(number, pin.Ids);
+                    tracked = true;
+                }
+                CommitTableDefinition(number, key, writeNumber: !reserve);
+                return tree;
+            }
+            catch
+            {
+                if (tracked)
+                    _pinnedWindowsFiles.Remove(number);
+                tree.Dispose();
+                throw;
+            }
+        }
+
+        private void CommitTableDefinition(ulong number, byte[] key, bool writeNumber)
+        {
+            try
+            {
+                if (writeNumber)
+                    LTrie.Add(Encoding.UTF8.GetBytes(LastFileNumberKeyName), number.To_8_bytes_array_BigEndian());
+                if (key != null)
+                    LTrie.Add(key, CreateTableSchemaValue(number));
+                LTrie.Commit();
+                LastFileNumber = number;
+            }
+            catch
+            {
+                // The server may already have committed this reservation or name.
+                if (Storage is StorageLayer { CommitOutcomeUnknown: true })
+                {
+                    Engine.DBisOperableReason = "Scheme.CreateUserTree: remote schema commit outcome unknown";
+                    Engine.DBisOperable = false;
+                }
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Restore checks storage before opening or closing either participant.
+        /// </summary>
+        internal bool IsLocalDiskTable(string name)
+        {
+            _sync_openTablesHolder.EnterReadLock();
+            try { return ResolveStorageRoute(name, Engine.TableLocations).Storage == DBreezeConfiguration.eStorage.DISK; }
+            finally { _sync_openTablesHolder.ExitReadLock(); }
+        }
 
         /// <summary>
         /// Called by Transaction, when it's time to be Disposed and close tables.
@@ -971,71 +1412,62 @@ namespace DBreeze
             }
         }
 
-        internal void CloseTables(Dictionary<string, ulong?> closeOpenTables)
+        // Even a rejected rename can leave closed streams. Do not retain them in the idle cache,
+        // even if the application has disabled automatic closing of ordinary tables.
+        internal void CloseRestoreSource(string name, LTrie source, ulong opens, bool consumed)
         {
-            //if (Engine.Configuration.Storage == DBreezeConfiguration.eStorage.MEMORY)
-            //    return;
+            string tableName = GetUserTableNameAsString(name);
+            List<DiskTableClose> closing = null;
+            _sync_openTablesHolder.EnterWriteLock();
+            try
+            {
+                if (_openTablesHolder.TryGetValue(tableName, out OpenTable table) &&
+                    ReferenceEquals(table.Trie, source) && table.Remove(opens))
+                {
+                    if (consumed)
+                        (_consumedRestoreSources ??= new HashSet<ulong>()).Add(_bindings[name].Number);
+                    RemoveIdleTracking(tableName);
+                    BeginDiskTableClose(tableName, table, "restore", ref closing);
+                }
+            }
+            finally
+            {
+                _sync_openTablesHolder.ExitWriteLock();
+            }
+            try
+            {
+                if (closing != null)
+                    CloseDiskTables(closing, true);
+            }
+            finally
+            {
+                SignalTableUsageChanged();
+            }
+        }
 
-            string tableName = String.Empty;
-            OpenTable ot = null;
-            bool toClose = false;
+        internal void CloseTables(Dictionary<string, ulong> closeOpenTables)
+        {
             bool hasIdleTables = false;
             List<DiskTableClose> tablesToDispose = null;
-
-            string alternativeTableLocation = String.Empty;
 
             _sync_openTablesHolder.EnterWriteLock();
             try
             {
-                //utn - user table name
-                foreach (var utn in closeOpenTables)
+                foreach (var entry in closeOpenTables)
                 {
+                    string tableName = entry.Key;
+                    if (!_openTablesHolder.TryGetValue(tableName, out OpenTable table))
+                        continue;
 
-                    if (CheckAlternativeTableLocationsIntersections(utn.Key, out alternativeTableLocation))
+                    // An in-memory table stays resident, but every acquisition still ends.
+                    // Decide retention from the open storage, not a possibly changed mask.
+                    if (table.Remove(entry.Value) && AutoCloseOpenTables &&
+                        table.Trie.Storage is not StorageLayer { IsMemory: true })
                     {
-                        if (alternativeTableLocation == String.Empty)
-                        {
-                            //Memory table, we don't close
-                            continue;
-                        }
-                        else
-                        {
-                            //Physical table...going on
-                        }
+                        KeepIdleDiskTable(tableName, table, ref tablesToDispose);
+                        hasIdleTables = true;
                     }
-                    else
-                    {
-                        //Table location is not overridden, working further based on main DBreeze configuration
-                        if (Engine.Configuration.Storage == DBreezeConfiguration.eStorage.MEMORY)
-                            continue;   //we don't close memory tables
-                    }
-
-                    tableName = GetUserTableNameAsString(utn.Key);
-
-                    _openTablesHolder.TryGetValue(tableName, out ot);
-
-                    if (ot != null)
-                    {
-                        toClose = ot.Remove((ulong)utn.Value);
-
-                        if (AutoCloseOpenTables)    //If AutoCloseIsEnabled, we dispose LTrie and closing physical file.
-                        {
-                            if (toClose)
-                            {
-                                // Keep a small disk-only working set for the next transaction.
-                                // Ownership is already released (UsageCount == 0); the timer only
-                                // retains physical handles and never an active transaction table.
-                                KeepIdleDiskTable(tableName, ot, ref tablesToDispose);
-                                hasIdleTables = true;
-                            }
-                        }
-                    }
-                    //else
-                    //{
-                    //}
                 }
-
-
             }
             finally
             {
@@ -1057,47 +1489,53 @@ namespace DBreeze
         }
 
 
-        /// <summary>
-        /// Used by GetTableFor Write, if table is newly created and we have such file name
-        /// </summary>
-        /// <param name="fullTableFilePath"></param>
-        private void DeleteAllReleatedTableFiles(string fullTableFilePath)
+        // A live table can still be bound to the old route after a rule change.
+        // Never clean up the new path on behalf of a different open storage.
+        private static bool MatchesLocalFile(OpenTable opened, string path)
         {
-            //This call can be done only for physical files, it's controlled on the upper level
+            if (opened == null)
+                return true;
+            if (opened.Trie.Storage is not StorageLayer { IsLocalDisk: true } disk)
+                return false;
 
-            //if (this.Engine.Configuration.Storage == DBreezeConfiguration.eStorage.MEMORY)
-            //    return;
+            string bound = disk.Table_FileName;
+            return bound == path || String.Equals(Path.GetFullPath(bound), Path.GetFullPath(path),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
 
-            try
-            {
-                //Deleting DB File
-                if (File.Exists(fullTableFilePath))
-                    File.Delete(fullTableFilePath);
+        // Called only after the name has been removed or replaced in the schema.
+        // Remote tables keep their files on the server. Their restored copies
+        // still need the very same reset as a local physical table.
+        private void RetireTable(ulong number, StorageRoute route, OpenTable opened)
+        {
+            if (route.Storage == DBreezeConfiguration.eStorage.MEMORY)
+                return;
 
-                //Deleting Rollback File
-                if (File.Exists(fullTableFilePath + ".rol"))
-                    File.Delete(fullTableFilePath + ".rol");
+            _pinnedWindowsFiles?.Remove(number);
 
-                //Deleting Rollback Help File
-                if (File.Exists(fullTableFilePath + ".rhp"))
-                    File.Delete(fullTableFilePath + ".rhp");
+            // Retire the name in the archive even when Restore already moved
+            // the files. A later occupant of this path belongs to another table.
+            bool consumed = _consumedRestoreSources?.Remove(number) == true;
+            RecordBackupReset(number);
+            if (consumed || route.Storage != DBreezeConfiguration.eStorage.DISK)
+                return;
 
-                /* Handling backup*/
-                if (this.Engine.Configuration.Backup.IsActive)
-                {
-                    string exactFileName = Path.GetFileName(fullTableFilePath);
-                    ulong ulFileName = this.Engine.Configuration.Backup.BackupFNP.ParseFilename(exactFileName);
-                    long backup_filePosition = 0;
-                    byte[] data = null;
-                    this.Engine.Configuration.Backup.WriteBackupElement(ulFileName, 5, backup_filePosition, data);
-                }
-                /*****************/
+            string path = route.StoragePath(number);
+            if (!MatchesLocalFile(opened, path))
+                return;
+            if (File.Exists(path))
+                File.Delete(path);
+            if (File.Exists(path + ".rol"))
+                File.Delete(path + ".rol");
+            if (File.Exists(path + ".rhp"))
+                File.Delete(path + ".rhp");
+        }
 
-            }
-            catch
-            {
-                throw;
-            }
+        private void RecordBackupReset(ulong number)
+        {
+            var backup = Engine.Configuration.Backup;
+            if (backup.IsActive)
+                backup.WriteBackupElement(number, 5, 0, null);
         }
 
         /// <summary>
@@ -1161,13 +1599,13 @@ namespace DBreeze
             //_sync_openTablesHolder.EnterReadLock();
             //try
             //{
-            byte[] btKeyName = Encoding.UTF8.GetBytes("@ut" + mask);
+            byte[] btKeyName = GetUserTableNameAsByte(mask);
 
             foreach (var row in LTrie.IterateForwardStartsWith(btKeyName, true, false))
             {
                 //try       //try-catch could be necessary in case if we acquire value, which was deleted by other thread. Here we don't acquire value.
                 //{
-                ret.Add(System.Text.Encoding.UTF8.GetString(row.Key).Substring(3));
+                ret.Add(Encoding.UTF8.GetString(row.Key, 3, row.Key.Length - 3));
                 //}
                 //catch
                 //{}
@@ -1184,7 +1622,8 @@ namespace DBreeze
 
 
         /// <summary>
-        /// Deletes user table
+        /// Deletes a user table. If it is in use, throws DBreezeException
+        /// before removing the table. Dispose its transactions before retrying.
         /// </summary>
         /// <param name="userTableName"></param>
         public void DeleteTable(string userTableName)
@@ -1200,6 +1639,22 @@ namespace DBreeze
 
                 WaitForTableUsageChange(observedVersion);
             }
+        }
+
+        // Called under the schema write lock. Detach first, so a failed
+        // Close leaves the schema intact without publishing a disposed trie.
+        private void CloseForSchemaChange(string name, OpenTable table)
+        {
+            RemoveIdleTracking(name);
+            _openTablesHolder.Remove(name);
+            table.DisposeCore(reportRemoteFailure: true);
+        }
+
+        // Called with the holder write lock, before closing either participant.
+        private static void RequireUnused(string name, OpenTable table)
+        {
+            if (table != null && table.UsageCount != 0)
+                throw new InvalidOperationException("Table is in use: " + name);
         }
 
         private bool DeleteTableInternal(string userTableName)
@@ -1220,24 +1675,20 @@ namespace DBreeze
                     return false;
                 }
 
-                cachedTableNames.Remove(tableName);
+                _openTablesHolder.TryGetValue(tableName, out OpenTable openTable);
+                RequireUnused(userTableName, openTable);
+                if (openTable != null)
+                    CloseForSchemaChange(tableName, openTable);
 
-                if (_openTablesHolder.TryGetValue(tableName, out OpenTable openTable))
+                if (TryGetTableFile(userTableName, out var route, out var number))
                 {
-                    RemoveIdleTracking(tableName);
-                    openTable.Dispose();
-                    _openTablesHolder.Remove(tableName);
-                }
-
-                string physicalDbFileName = GetPhysicalPathToTheUserTable(userTableName);
-                if (physicalDbFileName != String.Empty)
-                {
+                    CheckPinnedTable(route, number);
                     byte[] btTableName = GetUserTableNameAsByte(userTableName);
                     LTrie.Remove(ref btTableName);
                     LTrie.Commit();
 
-                    if (physicalDbFileName != "MEMORY")
-                        DeleteAllReleatedTableFiles(physicalDbFileName);
+                    _bindings.Remove(userTableName ?? String.Empty);
+                    RetireTable(number, route, openTable);
                 }
 
                 completed = true;
@@ -1262,7 +1713,9 @@ namespace DBreeze
 
         /// <summary>
         /// Renames user table, if it existed.
-        /// <para>Safe, will make operation only when other threads stop to work with the oldTable</para>
+        /// Waits for active users of the source. Never waits for a source from
+        /// inside a transaction. An active destination cannot be replaced.
+        /// In either conflict, dispose the affected transactions before retrying.
         /// </summary>
         /// <param name="oldUserTableName"></param>
         /// <param name="newUserTableName"></param>
@@ -1280,7 +1733,9 @@ namespace DBreeze
                     return;
 
                 long observedVersion = Volatile.Read(ref _tableUsageVersion);
-                if (RenameTableInternal(oldUserTableName, newUserTableName))
+                // Check the coordinator outside the schema lock to avoid reversing lock order.
+                bool canWait = Engine._transactionsCoordinator?.HasCurrentTransaction() != true;
+                if (RenameTableInternal(oldUserTableName, newUserTableName, canWait))
                     return;
 
                 WaitForTableUsageChange(observedVersion);
@@ -1294,7 +1749,7 @@ namespace DBreeze
         /// <param name="oldUserTableName"></param>
         /// <param name="newUserTableName"></param>
         /// <returns>true if successfully renamed, otherwise false</returns>
-        private bool RenameTableInternal(string oldUserTableName, string newUserTableName)
+        private bool RenameTableInternal(string oldUserTableName, string newUserTableName, bool canWait)
         {
             _sync_openTablesHolder.EnterWriteLock();
             try
@@ -1328,50 +1783,74 @@ namespace DBreeze
                 if (!sourceRow.Exists)
                     return true;
 
-                StorageRoute oldRoute = ResolveStorageRoute(oldUserTableName);
-                StorageRoute newRoute = ResolveStorageRoute(newUserTableName);
+                // Comparing routes from two different rule sets can make an
+                // unsupported cross-directory rename look like a local one.
+                var locations = Engine.TableLocations;
+                StorageRoute oldRoute;
+                if (_bindings.TryGetValue(oldUserTableName ?? String.Empty, out var bound))
+                {
+                    // Only the destination can depend on the rules in this case.
+                    oldRoute = bound.Route;
+                }
+                else
+                {
+                    locations = DBreezeEngine.SnapshotLocations(locations);
+                    oldRoute = ConfiguredRoute(oldUserTableName, locations);
+                    DurabilityTestHooks.Hit("scheme.rename.source-location");
+                }
+                StorageRoute newRoute = ResolveStorageRoute(newUserTableName, locations);
                 if (!oldRoute.Equals(newRoute))
                 {
                     throw new InvalidOperationException(
                         "Renaming a table across different storage locations is not supported.");
                 }
 
+                _openTablesHolder.TryGetValue(newTableName, out OpenTable destinationOpenTable);
+                RequireUnused(newUserTableName, destinationOpenTable);
+
                 _openTablesHolder.TryGetValue(oldTableName, out OpenTable sourceOpenTable);
+                if (canWait && sourceOpenTable != null && sourceOpenTable.UsageCount != 0)
+                    return false;
+                if (!canWait)
+                    RequireUnused(oldUserTableName, sourceOpenTable);
+
                 bool inMemory = oldRoute.Storage == DBreezeConfiguration.eStorage.MEMORY;
                 if (!inMemory && sourceOpenTable != null)
                 {
-                    if (sourceOpenTable.UsageCount != 0)
-                        return false;
-
-                    RemoveIdleTracking(oldTableName);
-                    _openTablesHolder.Remove(oldTableName);
-                    sourceOpenTable.Dispose();
+                    CloseForSchemaChange(oldTableName, sourceOpenTable);
                     sourceOpenTable = null;
                 }
 
                 ulong sourceFileNumber = ReadTableFileNumber(sourceRow.GetFullValue(false));
 
                 LTrieRow destinationRow = LTrie.GetKey(btNewTableName, false, false);
-                string destinationPhysicalPath = String.Empty;
-                if (destinationRow.Exists)
-                {
-                    ulong destinationFileNumber = ReadTableFileNumber(destinationRow.GetFullValue(false));
-                    destinationPhysicalPath = GetPhysicalPath(newRoute, destinationFileNumber);
-                }
+                ulong? replacedNumber = destinationRow.Exists
+                    ? ReadTableFileNumber(destinationRow.GetFullValue(false)) : null;
 
-                if (_openTablesHolder.TryGetValue(newTableName, out OpenTable destinationOpenTable))
+                // Restore moves the source files but keeps the schema entry.
+                // Never retire a real destination in exchange for that empty name.
+                bool verifySource = oldRoute.Storage == DBreezeConfiguration.eStorage.DISK &&
+                    (replacedNumber.HasValue || Engine.ExistingTableMode == FileMode.Open);
+                if (verifySource && _consumedRestoreSources?.Contains(sourceFileNumber) == true)
+                    throw new FileNotFoundException("Restore source already consumed.", oldRoute.StoragePath(sourceFileNumber));
+
+                CheckPinnedTable(oldRoute, sourceFileNumber);
+                if (replacedNumber.HasValue)
+                    CheckPinnedTable(newRoute, replacedNumber.Value);
+
+                using var sourceFiles = verifySource
+                    ? new FSR.RenameSource(oldRoute.StoragePath(sourceFileNumber), replacedNumber.HasValue)
+                    : default;
+                if (destinationOpenTable != null)
                 {
-                    RemoveIdleTracking(newTableName);
-                    destinationOpenTable.Dispose();
-                    _openTablesHolder.Remove(newTableName);
+                    CloseForSchemaChange(newTableName, destinationOpenTable);
                 }
 
                 LTrie.ChangeKey(ref btOldTableName, ref btNewTableName);
                 LTrie.Commit();
 
-                cachedTableNames.Remove(oldTableName);
-                cachedTableNames.Remove(newTableName);
-                cachedTableNames.Add(newTableName, sourceFileNumber);
+                _bindings.Remove(oldUserTableName);
+                _bindings[newUserTableName] = (sourceFileNumber, newRoute);
 
                 if (inMemory && sourceOpenTable != null)
                 {
@@ -1381,8 +1860,8 @@ namespace DBreeze
                     _openTablesHolder.Add(newTableName, sourceOpenTable);
                 }
 
-                if (destinationPhysicalPath.Length != 0 && destinationPhysicalPath != "MEMORY")
-                    DeleteAllReleatedTableFiles(destinationPhysicalPath);
+                if (replacedNumber is ulong previous && previous != sourceFileNumber)
+                    RetireTable(previous, newRoute, destinationOpenTable);
             }
             catch (Exception ex)
             {
@@ -1399,45 +1878,73 @@ namespace DBreeze
             return true;
         }
 
-        private StorageRoute ResolveStorageRoute(string userTableName)
+        private StorageRoute ResolveStorageRoute(string name, Dictionary<string, string> locations) =>
+            _bindings.TryGetValue(name ?? String.Empty, out var bound) ? bound.Route : ConfiguredRoute(name, locations);
+
+        private StorageRoute ConfiguredRoute(string name) => ConfiguredRoute(name, Engine.TableLocations);
+
+        private StorageRoute ConfiguredRoute(string name, Dictionary<string, string> locations)
         {
-            if (CheckAlternativeTableLocationsIntersections(userTableName, out string alternativePath))
+            ArgumentNullException.ThrowIfNull(locations, nameof(DBreezeConfiguration.AlternativeTablesLocations));
+            static bool IsWildcard(char c) => c is '*' or '$' or '#';
+            bool literalStart = !String.IsNullOrEmpty(name) && !IsWildcard(name[0]);
+            foreach (var pattern in locations)
             {
-                return alternativePath.Length == 0
-                    ? new StorageRoute(DBreezeConfiguration.eStorage.MEMORY, String.Empty)
-                    : new StorageRoute(DBreezeConfiguration.eStorage.DISK, NormalizeDirectory(alternativePath));
+                // A caller can still set the public dictionary after startup.
+                DBreezeEngine.ValidateLocationPattern(pattern.Key);
+                // Disjoint literal prefixes cannot intersect. Either side can be a mask.
+                if (literalStart && pattern.Key[0] != name[0] && !IsWildcard(pattern.Key[0]))
+                    continue;
+                if (!DbUserTables.PatternsIntersect(pattern.Key, name))
+                    continue;
+
+                if (pattern.Value == String.Empty)
+                    return new StorageRoute(DBreezeConfiguration.eStorage.MEMORY, Engine.MainFolder, true);
+
+                Engine.CheckDiskAlternative(pattern.Key);
+                string folder = pattern.Value;
+                ArgumentException.ThrowIfNullOrWhiteSpace(folder);
+                if (!Path.IsPathFullyQualified(folder))
+                    folder = Path.GetFullPath(folder, Engine.WorkingDirectory);
+                return new StorageRoute(DBreezeConfiguration.eStorage.DISK, folder, true);
             }
 
-            return Engine.Configuration.Storage == DBreezeConfiguration.eStorage.DISK
-                ? new StorageRoute(DBreezeConfiguration.eStorage.DISK, NormalizeDirectory(Engine.MainFolder))
-                : new StorageRoute(Engine.Configuration.Storage, String.Empty);
-        }
-
-        private static string NormalizeDirectory(string path)
-        {
-            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        }
-
-        private static string GetPhysicalPath(StorageRoute route, ulong fileNumber)
-        {
-            if (route.Storage == DBreezeConfiguration.eStorage.MEMORY)
-                return "MEMORY";
-
-            return route.Storage == DBreezeConfiguration.eStorage.DISK
-                ? Path.Combine(route.Directory, fileNumber.ToString())
-                : String.Empty;
+            return new StorageRoute(Engine.Configuration.Storage, Engine.MainFolder, false);
         }
 
         private readonly struct StorageRoute : IEquatable<StorageRoute>
         {
             internal readonly DBreezeConfiguration.eStorage Storage;
             internal readonly string Directory;
+            internal readonly bool Alternative;
 
-            internal StorageRoute(DBreezeConfiguration.eStorage storage, string directory)
+            internal StorageRoute(DBreezeConfiguration.eStorage storage, string directory, bool alternative)
             {
                 Storage = storage;
                 Directory = directory;
+                Alternative = alternative;
             }
+
+            internal string StoragePath(ulong number) => Path.Combine(Directory, number.ToString());
+
+            internal string PathFor(ulong number) =>
+                Alternative && Storage == DBreezeConfiguration.eStorage.MEMORY ? "MEMORY" : StoragePath(number);
+
+            internal void Configure(TrieSettings settings, DBreezeConfiguration.eStorage current)
+            {
+                if (!Alternative && Storage == current)
+                    return;
+
+                settings.StorageWasOverriden = true;
+                settings.AlternativeTableStorageType = Storage;
+                if (Storage == DBreezeConfiguration.eStorage.DISK)
+                    settings.AlternativeTableStorageFolder = Directory;
+            }
+
+            // A rename requires equal storage, even if the same directory has two spellings.
+            private string ComparableDirectory => Storage == DBreezeConfiguration.eStorage.DISK
+                ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(Directory))
+                : String.Empty;
 
             public bool Equals(StorageRoute other)
             {
@@ -1447,7 +1954,7 @@ namespace DBreeze
                 StringComparison comparison = OperatingSystem.IsWindows()
                     ? StringComparison.OrdinalIgnoreCase
                     : StringComparison.Ordinal;
-                return String.Equals(Directory, other.Directory, comparison);
+                return String.Equals(ComparableDirectory, other.ComparableDirectory, comparison);
             }
 
             public override bool Equals(object obj) => obj is StorageRoute other && Equals(other);
@@ -1457,10 +1964,41 @@ namespace DBreeze
                 StringComparer comparer = OperatingSystem.IsWindows()
                     ? StringComparer.OrdinalIgnoreCase
                     : StringComparer.Ordinal;
-                return HashCode.Combine(Storage, comparer.GetHashCode(Directory));
+                return HashCode.Combine(Storage, comparer.GetHashCode(ComparableDirectory));
             }
         }
 
+        // Entry point for the optional .NET 8 TableNumbers source adapter.
+        // Query registration only. Don't bind a route, open a user tree or reserve an ID.
+        internal bool TryGetTableNumber(string tableName, out ulong number)
+        {
+            number = 0;
+            ArgumentNullException.ThrowIfNull(tableName);
+            DbUserTables.UserTableNameIsOk(tableName);
 
+            _sync_openTablesHolder.EnterReadLock();
+            try
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+                if (_bindings.TryGetValue(tableName, out var bound))
+                {
+                    number = bound.Number;
+                    return true;
+                }
+
+                byte[] key = GetUserTableNameAsByte(tableName);
+                LTrieRootNode.ValidateKeyLength(key);
+                LTrieRow row = LTrie.GetKey(key, true, false);
+                if (!row.Exists)
+                    return false;
+
+                number = ReadTableFileNumber(row.GetFullValue(true));
+                return true;
+            }
+            finally
+            {
+                _sync_openTablesHolder.ExitReadLock();
+            }
+        }
     }
 }

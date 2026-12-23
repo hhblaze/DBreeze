@@ -135,6 +135,12 @@ namespace DBreeze.TextSearch
         /// False is a pure block added via TextSearchManager
         /// </summary>
         internal bool IsLogicalBlock = true;
+#if DBREEZE_WABI_QUERY
+        // Logical blocks keep their terms in the children. An empty result
+        // is not an empty parameter, even when both sets have no hits.
+        private bool hasChildTerms;
+        private bool HasTerms => IsLogicalBlock ? hasChildTerms : ParsedWords.Count != 0;
+#endif
 
         /// <summary>
         /// Internal in-block operation between words.
@@ -172,9 +178,13 @@ namespace DBreeze.TextSearch
                 this._tsm.Blocks[block.BlockId] = block;
             }
 
+#if DBREEZE_WABI_QUERY
+            if (ignoreOnEmptyParameters && (block.Ignored || !block.HasTerms))
+#else
             // ParsedWords is authoritative here: it also works for enumerable-created blocks,
             // whitespace-only input and reusable blocks already attached to the table.
             if (ignoreOnEmptyParameters && (block.Ignored || block.ParsedWords.Count == 0))
+#endif
                 return this;
 
             //Creating logical block
@@ -200,6 +210,9 @@ namespace DBreeze.TextSearch
             b.LeftBlockId = BlockId;
             b.RightBlockId = block.BlockId;
             b.TransBlockOperation = operation;
+#if DBREEZE_WABI_QUERY
+            b.hasChildTerms = HasTerms || block.HasTerms;
+#endif
 
             //SBlock b = new SBlock()
             //{
@@ -353,6 +366,25 @@ namespace DBreeze.TextSearch
 
             this._tsm.ComputeWordsOrigin();
 
+#if DBREEZE_WABI_QUERY
+            var myArray = this.GetArrays();
+            if (myArray.Count != 0)
+            {
+                bool descending = _tsm.Descending;
+                byte[] start = _tsm.ExternalDocumentIdStart;
+                byte[] stop = _tsm.ExternalDocumentIdStop;
+                if (start != null || stop != null)
+                {
+                    foreach (var id in _tsm.DocumentsInRange(myArray, descending ? stop : start,
+                        descending ? start : stop, descending))
+                        yield return id;
+                    yield break;
+                }
+
+                var q = descending ? WABI.TextSearch_AND_logic(myArray)
+                    : WABI.TextSearch_AND_logic(myArray, 0, 0, false);
+                DBreeze.DataTypes.Row<int, byte[]> docRow;
+#else
             //New Logical block is always a result of operation between 2 blocks
             //Usual block is added via TextSearchManager
 
@@ -370,6 +402,7 @@ namespace DBreeze.TextSearch
                 if (this._tsm.DocIdA > 0 || this._tsm.DocIdZ > 0 || !this._tsm.Descending)
                     q = WABI.TextSearch_AND_logic(myArray, this._tsm.DocIdA, this._tsm.DocIdZ, this._tsm.Descending);
 
+#endif
                 foreach (var el in q)
                 {
                     //Getting document external ID

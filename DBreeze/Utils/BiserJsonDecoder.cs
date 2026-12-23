@@ -173,6 +173,9 @@ namespace DBreeze.Utils
             /// </summary>
             public void SkipValue()
             {
+#if DBREEZE_BISER_JSON
+                encPos = BiserJsonText.Skip(encoded, encPos);
+#else
                 bool start = true;
                 char d = ' '; //default for number
                 char o = ' ';
@@ -246,6 +249,7 @@ namespace DBreeze.Utils
                     }
 
                 }
+#endif
             }
 
 
@@ -273,6 +277,9 @@ namespace DBreeze.Utils
             {
                 if (checkNull && CheckNull())
                     return null;
+#if DBREEZE_BISER_JSON
+                return BiserJsonText.ReadString(encoded, ref encPos, sb);
+#else
 #if NET35
                 sb.Length = 0;
 #else
@@ -312,6 +319,7 @@ namespace DBreeze.Utils
                 }
 
                 return sb.ToString();
+#endif
             }
 
 
@@ -351,6 +359,10 @@ namespace DBreeze.Utils
                         {
                             if (c == soc)
                                 state = 1; //In collection
+#if DBREEZE_BISER_JSON
+                            // Inspect the next token before yielding the first item.
+                            continue;
+#endif
                         }
                         else
                         {
@@ -399,6 +411,10 @@ namespace DBreeze.Utils
                         {
                             if (c == soc)
                                 state = 1; //In collection
+#if DBREEZE_BISER_JSON
+                            // Inspect the next token before yielding the first item.
+                            continue;
+#endif
                         }
                         else
                         {
@@ -432,10 +448,27 @@ namespace DBreeze.Utils
                 return ParseDateTime();
             }
 
+#if !DBREEZE_BISER_DATES
             DateTime epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+#endif
 
             DateTime ParseDateTime()
             {
+#if DBREEZE_BISER_DATES
+                switch (jsonSettings.DateFormat)
+                {
+                    case JsonSettings.DateTimeStyle.Default:
+                        string wrapper = GetStr(false);
+                        if (wrapper.Length <= 8)
+                            throw new FormatException();
+                        return Dates.ReadJson(ulong.Parse(wrapper.AsSpan(6, wrapper.Length - 8)), wrapper);
+                    case JsonSettings.DateTimeStyle.EpochTime:
+                        return Dates.ReadJson(ulong.Parse(GetNumber(false)));
+                    case JsonSettings.DateTimeStyle.ISO:
+                    case JsonSettings.DateTimeStyle.Javascript:
+                        return Dates.ParseIso(GetStr(false));
+                }
+#else
                 ulong v;
                 DateTime rdt;
                 string s;
@@ -477,6 +510,7 @@ namespace DBreeze.Utils
 
                 }
 
+#endif
                 return DateTime.MinValue;
             }
 

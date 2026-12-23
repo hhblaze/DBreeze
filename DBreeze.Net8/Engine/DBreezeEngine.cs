@@ -12,6 +12,7 @@ using System.Threading;
 using DBreeze.Transactions;
 using DBreeze.Exceptions;
 using DBreeze.TextSearch;
+using DBreeze.Storage.RemoteInstance;
 
 //under DBreeze main namespace we hold Schema and Engine.
 
@@ -34,6 +35,34 @@ namespace DBreeze
    
         //later can be swapped on Configuration.DBreezeDataFolderName;
         internal string MainFolder = String.Empty;
+        internal string WorkingDirectory;
+        private bool memoryOnly;
+
+        // Startup and rename each need one stable, ordered set of rules.
+        // Capture at the operation boundary, never per lookup. The caller must
+        // not mutate a Dictionary while it is being copied.
+        private static readonly Dictionary<string, string> EmptyLocations = new();
+        internal static Dictionary<string, string> SnapshotLocations(Dictionary<string, string> locations) =>
+            locations == null ? null : locations.Count == 0 ? EmptyLocations :
+            new Dictionary<string, string>(locations, locations.Comparer);
+
+        private Dictionary<string, string> _locationSnapshot;
+        internal Dictionary<string, string> TableLocations =>
+            Volatile.Read(ref _locationSnapshot) ?? Volatile.Read(ref Configuration.AlternativeTablesLocations);
+
+        internal static void ValidateLocationPattern(string pattern)
+        {
+            // Only empty patterns and malformed '#' segments can be invalid.
+            // Avoid reparsing literals or allocating the prefix before '*' or '$'.
+            if (pattern.Length == 0 || pattern.Contains('#'))
+                SchemeInternal.DbUserTables.UserTablePatternIsOk(pattern);
+        }
+
+        internal void CheckDiskAlternative(string pattern)
+        {
+            if (memoryOnly)
+                throw new InvalidOperationException("A MEMORY database cannot use a disk location for " + pattern);
+        }
         internal Scheme DBreezeSchema = null;
         internal TextDeferredIndexer DeferredIndexer = null;
         internal TransactionsCoordinator _transactionsCoordinator = null;
@@ -70,13 +99,15 @@ namespace DBreeze
         public bool Disposed => Volatile.Read(ref disposed) == 1;
         private int disposed = 0;
 
-        private static readonly object DataTypesInitializationLock = new object();
         private readonly object _lifecycleLock = new object();
 
         /// <summary>
         /// Initialized from DBreezeRemoteEngine
         /// </summary>
         internal bool RemoteEngine = false;
+        // The schema, journal and all their tables must use one server, including
+        // trees reopened after eviction and files opened during journal recovery.
+        internal IRemoteInstanceCommunicator RemoteTransport { get; private set; }
         /// <summary>
         /// DBreeze may execute some tasks in the background (like deffered text indexing). 
         /// External delegate can receive notifications about that.
@@ -88,11 +119,50 @@ namespace DBreeze
         /// Later can be added special settings for each entity defined by string pattern.
         /// </summary>
         internal DBreezeConfiguration Configuration = null;
+        private bool _configurationAttached;
 
         /// <summary>
         /// For DbreezeRemoteEngine wrapper
         /// </summary>
         internal DBreezeEngine() { }
+
+        // Only the explicit OpenRegistered entry point requires an existing
+        // schema, journal and registered disk tables. Legacy opens stay unchanged.
+        private readonly bool _requireRegisteredPlacement;
+        internal bool HasRegisteredPlacement { get; private set; }
+        internal bool PinTableRollbackFiles { get; private set; }
+        internal FileMode ExistingTableMode => _requireRegisteredPlacement ? FileMode.Open : FileMode.OpenOrCreate;
+
+        internal DBreezeEngine(DBreezeConfiguration configuration, byte[] windowsFileSet)
+        {
+            ArgumentNullException.ThrowIfNull(windowsFileSet);
+            _requireRegisteredPlacement = true;
+            ConstructFromConfiguration(configuration, windowsFileSet);
+        }
+
+        // Called by the optional application helper during maintenance only.
+        private byte[] CaptureWindowsFileSet() => CaptureWindowsFiles(1);
+        private byte[] CaptureWindowsFileSetWithRollback() => CaptureWindowsFiles(2);
+
+        private byte[] CaptureWindowsFileSetWithJournal() => CaptureWindowsFiles(3);
+        private byte[] CaptureWindowsFileSetWithSystemTables() => CaptureWindowsFiles(4);
+
+        private byte[] CaptureWindowsFiles(byte version)
+        {
+            lock (_lifecycleLock)
+            {
+                ThrowIfDisposed();
+                if (!_requireRegisteredPlacement || DBreezeSchema == null)
+                    throw new InvalidOperationException("Capture requires a local database opened with OpenRegistered.");
+                return DBreezeSchema.CaptureWindowsFileSet(version);
+            }
+        }
+
+        internal DBreezeEngine(DBreezeConfiguration configuration, bool requireRegisteredPlacement)
+        {
+            _requireRegisteredPlacement = requireRegisteredPlacement;
+            ConstructFromConfiguration(configuration);
+        }
 
         /// <summary>
         /// Dbreeze instantiator
@@ -107,7 +177,8 @@ namespace DBreeze
         /// Constructing Dbreeze from dbreezeConfiguration
         /// </summary>
         /// <param name="dbreezeConfiguration"></param>
-        internal void ConstructFromConfiguration(DBreezeConfiguration dbreezeConfiguration)
+        /// <param name="windowsFileSet">Optional independent approval for a registered local database.</param>
+        internal void ConstructFromConfiguration(DBreezeConfiguration dbreezeConfiguration, byte[] windowsFileSet = null)
         {
             ArgumentNullException.ThrowIfNull(dbreezeConfiguration);
 
@@ -115,18 +186,56 @@ namespace DBreeze
             {
                 ThrowIfDisposed();
 
-                Configuration = dbreezeConfiguration;
+                dbreezeConfiguration.AttachEngine();
+                try
+                {
+                    Configuration = dbreezeConfiguration;
 
-                // There must be at least a transaction journal and a schema in the backup folder.
-                if (Configuration.Backup.IsActive)
-                    Configuration.Backup.DBreezeFolderName = Configuration.DBreezeDataFolderName;
+                    memoryOnly = Configuration.Storage == DBreezeConfiguration.eStorage.MEMORY &&
+                        !Configuration.Backup.IsActive;
+                    var locations = SnapshotLocations(Volatile.Read(ref Configuration.AlternativeTablesLocations));
+                    ArgumentNullException.ThrowIfNull(locations, nameof(DBreezeConfiguration.AlternativeTablesLocations));
+                    foreach (var rule in locations)
+                    {
+                        ValidateLocationPattern(rule.Key);
+                        if (rule.Value != String.Empty)
+                        {
+                            ArgumentException.ThrowIfNullOrWhiteSpace(rule.Value, nameof(DBreezeConfiguration.AlternativeTablesLocations));
+                            CheckDiskAlternative(rule.Key);
+                        }
+                    }
 
-                if (Configuration.Storage == DBreezeConfiguration.eStorage.RemoteInstance && !RemoteEngine)
-                    throw new InvalidOperationException(
-                        "DBreeze.DBreezeEngine: a remote instance must be initialized via DBreezeRemoteEngine.");
+                    if (Configuration.Storage == DBreezeConfiguration.eStorage.RemoteInstance && !RemoteEngine)
+                        throw new InvalidOperationException(
+                            "DBreeze.DBreezeEngine: a remote instance must be initialized via DBreezeRemoteEngine.");
 
-                MainFolder = Configuration.DBreezeDataFolderName;
-                InitDb();
+                    if (Configuration.Storage == DBreezeConfiguration.eStorage.RemoteInstance)
+                        RemoteTransport = Configuration.RICommunicator;
+
+                    MainFolder = Configuration.DBreezeDataFolderName;
+                    _locationSnapshot = locations;
+                    bool registered = false;
+                    try
+                    {
+                        Storage.DurabilityTestHooks.Hit("engine.locations-validated");
+                        registered = InitDb(windowsFileSet);
+                        _configurationAttached = true;
+                    }
+                    finally
+                    {
+                        // A registered disk database keeps exactly the checked rules.
+                        // Unregistered engines still use the caller's live dictionary.
+                        if (!registered)
+                            Volatile.Write(ref _locationSnapshot, null);
+                    }
+                }
+                catch
+                {
+                    // Leave a failed lazy engine unable to release a later owner's
+                    // binding on Dispose. Preserve the original startup exception.
+                    try { dbreezeConfiguration.DetachEngine(); } catch { }
+                    throw;
+                }
             }
         }
 
@@ -148,33 +257,64 @@ namespace DBreeze
         /// <summary>
         /// InitDb
         /// </summary>
-        private void InitDb()
+        private bool InitDb(byte[] windowsFileSet)
         {
             try
             {
-                // InitDict mutates several process-wide dictionaries and is not internally synchronized.
-                lock (DataTypesInitializationLock)
-                    DataTypes.DataTypesConvertor.InitDict();
-
                 if (Configuration.Storage == DBreezeConfiguration.eStorage.DISK)
                 {
                     try
                     {
-                        Directory.CreateDirectory(MainFolder);
+                        // Resolve a relative disk location once, before opening the schema or journal.
+                        ArgumentException.ThrowIfNullOrWhiteSpace(MainFolder);
+                        WorkingDirectory = Environment.CurrentDirectory;
+                        if (!Path.IsPathFullyQualified(MainFolder))
+                            MainFolder = Path.GetFullPath(MainFolder, WorkingDirectory);
+                        if (!_requireRegisteredPlacement)
+                            Directory.CreateDirectory(MainFolder);
                     }
                     catch (Exception ex)
                     {
                         throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.CREATE_DB_FOLDER_FAILED, ex);
                     }
                 }
+                else if (!memoryOnly)
+                {
+                    // Remote clients and MEMORY with backup can also use local
+                    // disk rules, including rules added after initialization.
+                    WorkingDirectory = Environment.CurrentDirectory;
+                }
 
-                DBreezeSchema = new Scheme(this);
+                if (Configuration.Backup.IsActive)
+                    Configuration.Backup.DBreezeFolderName = MainFolder;
+
+                ReadOnlyMemory<byte> schemaIds = default, journalIds = default;
+                if (windowsFileSet != null)
+                {
+                    PinTableRollbackFiles = Scheme.VerifyWindowsSchema(MainFolder, windowsFileSet,
+                        out schemaIds, out journalIds);
+                    Storage.DurabilityTestHooks.Hit("placement.system-files-checked");
+                }
+                DBreezeSchema = new Scheme(this, schemaIds);
+                // Check before constructing the journal or opening any participant.
+                bool registered = Configuration.Storage != DBreezeConfiguration.eStorage.MEMORY &&
+                    DBreezeSchema.CheckRegisteredPlacement();
+                if (_requireRegisteredPlacement && !registered)
+                    throw new InvalidDataException("This application requires a registered DBreeze disk placement.");
+                if (windowsFileSet != null)
+                    DBreezeSchema.VerifyWindowsTables(windowsFileSet, PinTableRollbackFiles);
+                string incompleteQueueMarker = _requireRegisteredPlacement
+                    ? DBreezeSchema.PrepareRegisteredAuxiliaryTables() : null;
+                HasRegisteredPlacement = registered;
+                DBreezeSchema.CompleteSchemaOpen(registered);
                 _transactionsCoordinator = new TransactionsCoordinator(this);
-                _transactionsJournal = new TransactionsJournal(this);
+                _transactionsJournal = new TransactionsJournal(this, forEngine: true, journalIds, incompleteQueueMarker);
                 _transactionTablesLocker = new TransactionTablesLocker();
                 DeferredIndexer = new TextDeferredIndexer(this);
                 Resources = new DBreezeResources(this);
                 DeferredIndexer.StartDefferedIndexing();
+                ThrowIfDisposed();
+                return registered;
             }
             catch (Exception ex)
             {
@@ -182,7 +322,7 @@ namespace DBreeze
                 DBisOperable = false;
                 CleanupAfterFailedInitialization();
 
-                if (ex is DBreezeException)
+                if (ex is DBreezeException || (ex is ObjectDisposedException && Disposed))
                     throw;
 
                 throw DBreezeException.Throw(
@@ -215,7 +355,11 @@ namespace DBreeze
                 CaptureDisposeException(ref errors, () => _transactionTablesLocker?.Dispose());
 
                 // Configuration owns the backup subsystem and must outlive all storages.
-                CaptureDisposeException(ref errors, () => Configuration?.Dispose());
+                if (_configurationAttached)
+                {
+                    _configurationAttached = false;
+                    CaptureDisposeException(ref errors, Configuration.DetachEngine);
+                }
             }
 
             DBisOperableReason = "DBreezeEngine.Dispose";
@@ -250,7 +394,6 @@ namespace DBreeze
             try { DBreezeSchema?.Dispose(); } catch { }
             try { _transactionsJournal?.Dispose(); } catch { }
             try { _transactionTablesLocker?.Dispose(); } catch { }
-            try { Configuration?.Dispose(); } catch { }
 
             DeferredIndexer = null;
             Resources = null;
@@ -266,7 +409,7 @@ namespace DBreeze
                 throw new ObjectDisposedException(nameof(DBreezeEngine));
         }
 
-        internal virtual void EnsureInitialized()
+        internal virtual void EnsureInitialized(bool forTransaction = false)
         {
         }
 
@@ -277,7 +420,7 @@ namespace DBreeze
         /// <returns></returns>
         public Transaction GetTransaction()
         {
-            EnsureInitialized();
+            EnsureInitialized(forTransaction: true);
 
             if (!DBisOperable)
                 throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.DB_IS_NOT_OPERABLE,DBisOperableReason,new Exception());
@@ -298,7 +441,7 @@ namespace DBreeze
         /// <returns>Returns transaction object</returns>
         public Transaction GetTransaction(eTransactionTablesLockTypes tablesLockType, params string[] tables)
         {
-            EnsureInitialized();
+            EnsureInitialized(forTransaction: true);
 
             if (!DBisOperable)
                 throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.DB_IS_NOT_OPERABLE, DBisOperableReason, new Exception());

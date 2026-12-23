@@ -20,8 +20,11 @@ namespace DBreeze.Transactions
     /// </summary>
     public class RandomKeySorter
     {
-        private readonly Dictionary<string, TableBatch> _tables =
-            new Dictionary<string, TableBatch>(StringComparer.Ordinal);
+        // Most transactions never enqueue a batch. Commit and Reset can skip the
+        // dictionary entirely until the first operation on a named table.
+        private Dictionary<string, TableBatch> _tables;
+        private Dictionary<string, TableBatch> Tables =>
+            _tables ??= new Dictionary<string, TableBatch>(StringComparer.Ordinal);
         private HashSet<string> _tablesWithOverwriteIsNotAllowed;
 
         internal Transaction _t;
@@ -105,15 +108,20 @@ namespace DBreeze.Transactions
         internal byte[] TryGetValueByKey(string tableName, string key) =>
             TryGetValueByKey(tableName, key.ToByteArrayFromHex());
 
-        internal byte[] TryGetValueByKey(string tableName, byte[] key)
+        internal byte[] TryGetValueByKey(string tableName, byte[] key) =>
+            TryGetPendingValue(tableName, key, out byte[] value) ? value : null;
+
+        // A queued removal shadows the tree just like a queued insert.
+        internal bool TryGetPendingValue(string tableName, byte[] key, out byte[] value)
         {
-            if (!_tables.TryGetValue(tableName, out TableBatch batch))
-                return null;
-
-            if (!batch.Operations.TryGetValue(new ByteKey(key, false), out PendingOperation operation) || operation.IsRemove)
-                return null;
-
-            return operation.Value;
+            if (_tables != null && _tables.TryGetValue(tableName, out TableBatch batch) &&
+                batch.Operations.TryGetValue(new ByteKey(key, false), out PendingOperation operation))
+            {
+                value = operation.IsRemove ? null : operation.Value;
+                return true;
+            }
+            value = null;
+            return false;
         }
 
         /// <summary>
@@ -168,7 +176,7 @@ namespace DBreeze.Transactions
 
         private TableBatch GetOrCreateBatch(string tableName)
         {
-            if (!_tables.TryGetValue(tableName, out TableBatch batch))
+            if (!Tables.TryGetValue(tableName, out TableBatch batch))
             {
                 batch = new TableBatch();
                 _tables.Add(tableName, batch);
@@ -176,17 +184,20 @@ namespace DBreeze.Transactions
             return batch;
         }
 
+        internal bool HasPendingWrites(string tableName) =>
+            _tables != null && _tables.TryGetValue(tableName, out TableBatch batch) && batch.Operations.Count != 0;
+
         public void Flush(string tableName)
         {
             _t.EnsureTransactionOwner();
-            if (_tables.TryGetValue(tableName, out TableBatch batch))
+            if (Tables.TryGetValue(tableName, out TableBatch batch))
                 FlushBatch(tableName, batch);
         }
 
         public void Flush()
         {
             _t.EnsureTransactionOwner();
-            if (_tables.Count == 0)
+            if (_tables == null || _tables.Count == 0)
                 return;
 
             // FlushBatch removes from _tables, therefore snapshot only the table names.
@@ -250,7 +261,7 @@ namespace DBreeze.Transactions
 
         internal void Reset()
         {
-            _tables.Clear();
+            _tables?.Clear();
             _tablesWithOverwriteIsNotAllowed?.Clear();
         }
     }

@@ -20,6 +20,15 @@ Compact production usage: [DBreeze skill](../DBreeze_skill.md).
 
 - [CloneByExpressionTree](clone-by-expression-tree.md) - Deep cloning of nested application data using cached expression-tree delegates, with production constraints.
 
+## Target frameworks
+
+- [Сборки .NET 8 и .NET 11](modern-targets.md) — общие исходники, Deployer, выбор NuGet, тесты и совместимость числовых ключей.
+
+## Compatibility audits
+
+- [Платформы DBreeze.Net8](net8-audit/platforms.md) — проверенные среды, перенос файлов и особенности публикации.
+- [Аудит совместимости DBreeze .NET 8](net8-audit/index.md) — контекст, реестр решений, файлы и разбор наблюдений на русском языке.
+
 ## History
 
 - [Update log](log.md) - Changes to this knowledge bundle.

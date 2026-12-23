@@ -199,16 +199,27 @@ internal static class DiskCompatibilityProbe
                 journal.FinishTransaction(transactionNumber);
                 throw new InvalidDataException("Injected journal failure did not fail.");
             }
-            catch (InvalidOperationException)
+            catch (SimulatedJournalFailure)
             {
                 // Expected: leaves a durable crash-recovery marker for the other version.
             }
         }
 
+        VerifyPendingJournal(databasePath, configuration);
+    }
+
+    private static void VerifyPendingJournal(string databasePath, DBreezeConfiguration configuration)
+    {
+        // Read the fixture before engine startup can consume the pending decision.
+        Ensure(File.Exists(Path.Combine(databasePath, "_DBreezeTranJrnl")), "Journal file is missing.");
         byte[][] payloads = ReadJournalPayloads(databasePath, configuration);
-        Ensure(payloads.Length == 1, "Journal fixture did not persist exactly one marker.");
-        Ensure(payloads[0].SequenceEqual(Encoding.UTF8.GetBytes(
-            "<string>journal-a</string>\n<string>journal-b</string>\n")),
+        Ensure(payloads.Length == 1, "Journal fixture must contain exactly one pending marker.");
+
+        // These synthetic participants have no storage metadata. Check both persisted
+        // layouts byte for byte, including the table order and the final LF in 1.138.
+        ReadOnlySpan<byte> marker = payloads[0];
+        Ensure(marker.SequenceEqual("<string>journal-a</string>\n<string>journal-b</string>\n"u8) ||
+            marker.SequenceEqual("<ArrayOfString>\n<string>journal-a</string>\n<string>journal-b</string>\n</ArrayOfString>"u8),
             "Journal payload format changed.");
     }
 
@@ -222,6 +233,7 @@ internal static class DiskCompatibilityProbe
             NotifyAhead_WhenWriteTablePossibleDeadlock = false,
         };
         configuration.AlternativeTablesLocations["journal-b"] = Path.Combine(databasePath, "alternative");
+        VerifyPendingJournal(databasePath, configuration);
         using (var engine = new DBreezeEngine(configuration))
         using (var transaction = engine.GetTransaction())
         {
@@ -253,6 +265,29 @@ internal static class DiskCompatibilityProbe
     }
 
     private static void PopulateBaseData(DBreezeEngine engine)
+    {
+        // Commit leaves a transaction reusable. Release its thread before opening the next one.
+        PopulateTables(engine);
+
+        using (var schemeTransaction = engine.GetTransaction())
+        {
+            schemeTransaction.Insert("compat-scheme-source", 1, "scheme-value");
+            schemeTransaction.Commit();
+        }
+        engine.Scheme.RenameTable("compat-scheme-source", "compat-scheme-live");
+
+        engine.Resources.Insert<byte[]>("compat-resource-null", null);
+        engine.Resources.Insert("compat-resource-empty", Array.Empty<byte>());
+        engine.Resources.Insert("compat-resource-value", new byte[] { 1, 2, 3 });
+        engine.Resources.Insert("compat-resource-update", new byte[] { 4 });
+        engine.Resources.Insert("compat-resource-remove", new byte[] { 5 });
+        engine.Resources.Insert("compat-resource-prefix-a", new byte[] { 10 });
+        engine.Resources.Insert("compat-resource-prefix-empty", Array.Empty<byte>());
+        engine.Resources.Insert<byte[]>("compat-resource-prefix-null", null);
+        engine.Resources.Insert("compat-resource-prefix-z", new byte[] { 26 });
+    }
+
+    private static void PopulateTables(DBreezeEngine engine)
     {
         using var transaction = engine.GetTransaction();
         transaction.SynchronizeTables(CompatibilityTables);
@@ -319,23 +354,6 @@ internal static class DiskCompatibilityProbe
         nestedDictionary.CloseTable();
         child.CloseTable();
         nested.CloseTable();
-
-        using (var schemeTransaction = engine.GetTransaction())
-        {
-            schemeTransaction.Insert("compat-scheme-source", 1, "scheme-value");
-            schemeTransaction.Commit();
-        }
-        engine.Scheme.RenameTable("compat-scheme-source", "compat-scheme-live");
-
-        engine.Resources.Insert<byte[]>("compat-resource-null", null);
-        engine.Resources.Insert("compat-resource-empty", Array.Empty<byte>());
-        engine.Resources.Insert("compat-resource-value", new byte[] { 1, 2, 3 });
-        engine.Resources.Insert("compat-resource-update", new byte[] { 4 });
-        engine.Resources.Insert("compat-resource-remove", new byte[] { 5 });
-        engine.Resources.Insert("compat-resource-prefix-a", new byte[] { 10 });
-        engine.Resources.Insert("compat-resource-prefix-empty", Array.Empty<byte>());
-        engine.Resources.Insert<byte[]>("compat-resource-prefix-null", null);
-        engine.Resources.Insert("compat-resource-prefix-z", new byte[] { 26 });
     }
 
     private static void Extend(string databasePath)
@@ -1032,11 +1050,16 @@ internal static class DiskCompatibilityProbe
         }
     }
 
+    private sealed class SimulatedJournalFailure : InvalidOperationException
+    {
+        internal SimulatedJournalFailure() : base("Simulated process failure.") { }
+    }
+
     private sealed class FailingJournalTable : DBreeze.Transactions.ITransactable
     {
         internal FailingJournalTable(string tableName) => TableName = tableName;
         public string TableName { get; set; }
-        public void ITRCommitFinished() => throw new InvalidOperationException("Simulated process failure.");
+        public void ITRCommitFinished() => throw new SimulatedJournalFailure();
         public void ITRCommit() { }
         public void ITRRollBack() { }
         public void ModificationThreadId(int transactionThreadId) { }

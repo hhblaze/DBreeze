@@ -4,12 +4,9 @@
 */
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text;
-using System.Threading.Tasks;
-
-using DBreeze;
 using DBreeze.Utils;
 
 namespace DBreeze.DataStructures
@@ -87,7 +84,7 @@ namespace DBreeze.DataStructures
             if (String.IsNullOrEmpty(name))
                 throw new Exception("Node name can't be empty");
 
-            if (name.To_UTF8Bytes().Length > 256)
+            if (Encoding.UTF8.GetByteCount(name) > 256)
                 throw new Exception("Node name can't be more then 256");
 
             this.NodeContent = content;
@@ -109,50 +106,46 @@ namespace DBreeze.DataStructures
         /// <param name="node"></param>
         void CopyInternals(DataAsTree node)
         {
-            node.RootNode = this.RootNode;
-            //node.DBreezeTableName = this.DBreezeTableName;
-            //node.Transaction = this.Transaction;
-            //node.nt2Write = this.nt2Write;
-            //node.nt2Read = this.nt2Read;
-            //node.nt3Write = this.nt3Write;
-            //node.nt3Read = this.nt3Read;
+            node.RootNode = RootNode;
         }
 
         /// <summary>
         /// Internal
         /// </summary>
-        /// <param name="tran"></param>
         void SetupReadTables()
         {
-            if (this.RootNode.nt2Read == null)
+            var root = RootNode;
+            if (root.nt2Read == null)
             {
-                this.RootNode.nt2Read = this.RootNode.Transaction.SelectTable(this.RootNode.DBreezeTableName, new byte[] { 2 }, 0);
-                this.RootNode.nt2Read.ValuesLazyLoadingIsOn = false;
-                this.RootNode.nt3Read = this.RootNode.Transaction.SelectTable(this.RootNode.DBreezeTableName, new byte[] { 3 }, 0);
-                this.RootNode.nt3Read.ValuesLazyLoadingIsOn = false;
+                var structure = root.Transaction.SelectTable(root.DBreezeTableName, (byte)2, 0);
+                var names = root.Transaction.SelectTable(root.DBreezeTableName, (byte)3, 0);
+                structure.ValuesLazyLoadingIsOn = names.ValuesLazyLoadingIsOn = false;
+                root.nt2Read = structure;
+                root.nt3Read = names;
             }
         }
 
         /// <summary>
         /// Internal
         /// </summary>
-        /// <param name="tran"></param>
-        /// <param name="maximalSpeed"></param>
         void SetupWriteTables()
         {
-            if (this.RootNode.nt2Write == null)
+            var root = RootNode;
+            if (root.nt2Write == null)
             {
-                //under new byte[] { 1 }  we store Id of the entity(long)
-                this.RootNode.nt2Write = this.RootNode.Transaction.InsertTable(this.RootNode.DBreezeTableName, new byte[] { 2 }, 0);  //here is a structure table  
-                this.RootNode.nt2Write.ValuesLazyLoadingIsOn = false;
-                this.RootNode.nt3Write = this.RootNode.Transaction.InsertTable(this.RootNode.DBreezeTableName, new byte[] { 3 }, 0);  //here is a search by NodeName table
-                this.RootNode.nt3Write.ValuesLazyLoadingIsOn = false;
+                var structure = root.Transaction.InsertTable(root.DBreezeTableName, (byte)2, 0);
+                var names = root.Transaction.InsertTable(root.DBreezeTableName, (byte)3, 0);
+                structure.ValuesLazyLoadingIsOn = names.ValuesLazyLoadingIsOn = false;
+
+                // A read before the first insert may have cached absent tables.
+                root.nt2Read = root.nt2Write = structure;
+                root.nt3Read = root.nt3Write = names;
             }
 
-            if (this.RootNode.maximalInsertSpeed)
+            if (root.maximalInsertSpeed)
             {
-                this.RootNode.nt2Write.Technical_SetTable_OverwriteIsNotAllowed();
-                this.RootNode.nt3Write.Technical_SetTable_OverwriteIsNotAllowed();
+                root.nt2Write.Technical_SetTable_OverwriteIsNotAllowed();
+                root.nt3Write.Technical_SetTable_OverwriteIsNotAllowed();
             }
 
         }
@@ -187,7 +180,7 @@ namespace DBreeze.DataStructures
             CheckTransaction();
             SetupReadTables();
 
-            var row = this.RootNode.nt2Read.Select<byte[], byte[]>(parentNodeId.To_8_bytes_array_BigEndian().Concat(nodeId.To_8_bytes_array_BigEndian()));
+            var row = this.RootNode.nt2Read.Select<byte[], byte[]>(NodeKey(parentNodeId, nodeId));
 
             if (row.Exists)
                 return SetupNodeFromRow(row);
@@ -236,111 +229,49 @@ namespace DBreeze.DataStructures
             CheckTransaction();
             SetupReadTables();
 
-            byte[] fromKey = parentId.To_8_bytes_array_BigEndian().Concat(long.MinValue.To_8_bytes_array_BigEndian());
-            byte[] toKey = parentId.To_8_bytes_array_BigEndian().Concat(long.MaxValue.To_8_bytes_array_BigEndian());
-
-            foreach (var row in this.RootNode.nt3Read.SelectForwardFromTo<byte[], byte[]>(fromKey, true, toKey, true))
-            {
+            var fromKey = NodeKey(parentId, long.MinValue);
+            var toKey = NodeKey(parentId, long.MaxValue);
+            foreach (var row in RootNode.nt2Read.SelectForwardFromTo<byte[], byte[]>(fromKey, true, toKey, true))
                 yield return SetupNodeFromRow(row);
-            }
         }
 
-        /// <summary>
-        /// Internal
-        /// </summary>
-        /// <param name="node"></param>
-        /// <param name="protocolVersion"></param>
-        /// <returns></returns>
-        byte[] SetupValueRowFromNode(DataAsTree node, byte protocolVersion)
+        // Two order-preserving Int64 components, identical to To_8_bytes_array_BigEndian.
+        private static byte[] NodeKey(long parentId, long nodeId)
         {
-            byte[] val = null;
-
-            if (String.IsNullOrEmpty(node.NodeName))
-                throw new Exception("Node name can't be empty");
-
-            byte[] name = node.NodeName.To_UTF8Bytes();
-
-            if (name.Length > 256)
-                throw new Exception("Node name can't be more then 256");
-
-            /*
-          Protocol:
-              1byte - protocol version (starting from 1)
-              ...                                                
-              than due to the protocol description
-          */
-
-            switch (protocolVersion)
-            {
-                case 1:
-                    //First protocol type
-                    /*
-                    Protocol:
-                        1byte - protocol version (starting from 1)
-                        16bytes link to content (or 0)
-                        1byte - lenght of NodeName                
-                        Nbytes - Name                                                   
-                    */
-
-                    val = new byte[] { protocolVersion }.ConcatMany
-                        (
-                            (node.ContentRef != null) ? node.ContentRef : new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-                            new byte[] { (byte)name.Length },
-                            name
-                        );
-                    break;
-            }
-
-            return val;
+            var key = new byte[16];
+            BinaryPrimitives.WriteInt64BigEndian(key, parentId ^ long.MinValue);
+            BinaryPrimitives.WriteInt64BigEndian(key.AsSpan(8), nodeId ^ long.MinValue);
+            return key;
         }
 
-        /// <summary>
-        /// Internal
-        /// </summary>
-        /// <param name="row"></param>
-        /// <returns></returns>
+        private const int NameOffset = 18;
+
+        private static string ReadName(byte[] value)
+        {
+            // Version 1 accepts 256 UTF-8 bytes but stores the length in one byte.
+            int length = value[17];
+            if (length == 0 && value.Length == NameOffset + 256)
+                length = 256;
+            return Encoding.UTF8.GetString(value, NameOffset, length);
+        }
+
         DataAsTree SetupNodeFromRow(DBreeze.DataTypes.Row<byte[], byte[]> row)
         {
-            DataAsTree node = null;
-            byte[] val = row.Value;
-
-            /*
-            Protocol:
-                1byte - protocol version (starting from 1)
-                ...                                                
-                than due to the protocol description
-            */
-
-            node = new DataAsTree();
-
-            switch (val[0])
+            var value = row.Value;
+            var node = new DataAsTree
             {
-                case 1: //First protocol type
-                        /*
-                        Protocol:
-                            1byte - protocol version (starting from 1)
-                            16bytes link to content (or 0)
-                            1byte - lenght of NodeName                
-                            Nbytes - Name                                                   
-                        */
-
-                    if ((val[1] | val[2] | val[3] | val[4] | val[5] | val[6] | val[7] | val[8]) != 0)
-                    {
-                        //We got content
-                        node.ContentRef = val.Substring(1, 16);
-                    }
-                    node.NodeName = System.Text.Encoding.UTF8.GetString(val.Substring(18, val[17]));
-                    break;
+                ParentNodeId = BinaryPrimitives.ReadInt64BigEndian(row.Key) ^ long.MinValue,
+                NodeId = BinaryPrimitives.ReadInt64BigEndian(row.Key.AsSpan(8)) ^ long.MinValue
+            };
+            if (value[0] == 1)
+            {
+                if (BinaryPrimitives.ReadUInt64BigEndian(value.AsSpan(1)) != 0)
+                    node.ContentRef = value.AsSpan(1, 16).ToArray();
+                node.NodeName = ReadName(value);
             }
-
-            node.ParentNodeId = row.Key.Substring(0, 8).To_Int64_BigEndian();
-            node.NodeId = row.Key.Substring(8, 8).To_Int64_BigEndian();
-
             CopyInternals(node);
-
             return node;
         }
-
 
         /// <summary>
         /// Reading all children nodes
@@ -348,41 +279,26 @@ namespace DBreeze.DataStructures
         /// <returns></returns>
         public IEnumerable<DataAsTree> GetChildren()
         {
-            CheckTransaction();
-            SetupReadTables();
-
-            byte[] fromKey = this.NodeId.To_8_bytes_array_BigEndian().Concat(long.MinValue.To_8_bytes_array_BigEndian());
-            byte[] toKey = this.NodeId.To_8_bytes_array_BigEndian().Concat(long.MaxValue.To_8_bytes_array_BigEndian());
-
-            foreach (var row in this.RootNode.nt2Read.SelectForwardFromTo<byte[], byte[]>(fromKey, true, toKey, true))
-            {
-                yield return SetupNodeFromRow(row);
-            }
+            return GetFirstLevelChildrenNodesByParentId(NodeId);
         }
-
 
         /// <summary>
         /// Removes node
         /// </summary>
         /// <param name="parentNodeId"></param>
         /// <param name="nodeId"></param>
-        /// <param name="tran"></param>
         public void RemoveNode(long parentNodeId, long nodeId)
         {
             CheckTransaction();
             SetupWriteTables();
 
             /*Removing from NameIndex*/
-            var oldRow = this.RootNode.nt2Write.Select<byte[], byte[]>(parentNodeId.To_8_bytes_array_BigEndian().Concat(nodeId.To_8_bytes_array_BigEndian()));
+            byte[] key = NodeKey(parentNodeId, nodeId);
+            var oldRow = RootNode.nt2Write.Select<byte[], byte[]>(key);
             if (oldRow.Exists)
-            {
-                var oldNode = SetupNodeFromRow(oldRow);
-                RemoveOldNodeFromNameIndex(oldNode.NodeName, parentNodeId.To_8_bytes_array_BigEndian().Concat(nodeId.To_8_bytes_array_BigEndian()));
-            }
-            /***************************/
+                UpdateOldName(ReadName(oldRow.Value), key, null);
 
-            this.RootNode.nt2Write.RemoveKey<byte[]>(parentNodeId.To_8_bytes_array_BigEndian().Concat(nodeId.To_8_bytes_array_BigEndian()));
-
+            RootNode.nt2Write.RemoveKey(key);
         }
 
         /// <summary>
@@ -397,260 +313,214 @@ namespace DBreeze.DataStructures
         }
 
         /// <summary>
-        /// <para>Adding children to the node</para>
-        /// Table, storing data structure, must be in tran.SynchronizeTables list.
-        /// Then transaction must be Committed in the end by the programmer.
+        /// Adds or updates the nodes in one pass. Synchronize the tree table before writing.
+        /// If enumeration or validation fails, completed nodes remain in the transaction.
+        /// Roll back the transaction to discard the entire batch.
         /// </summary>
-        /// <param name="nodes">Nodes to add to current node</param>
-        /// <param name="tran">Existing transaction. Table, storing data structure, must be in tran.SynchronizeTables list</param>
-        /// <param name="maximalSpeed">set it to true to gain maximal saving speed</param>
         public void AddNodes(IEnumerable<DataAsTree> nodes)
         {
             CheckTransaction();
-
-            if (nodes == null || nodes.Count() == 0)
+            if (nodes == null)
                 throw new Exception("Nodes are not supplied");
 
+            using var items = nodes.GetEnumerator();
+            if (!items.MoveNext())
+                throw new Exception("Nodes are not supplied");
+
+            // An iterator can write through another tree between yields. Publish
+            // each completed ID before returning control to user code. Plain arrays
+            // and List<T> have no such callbacks and need one counter write per batch.
+            if (nodes is not DataAsTree[] && nodes.GetType() != typeof(List<DataAsTree>))
+            {
+                do { WriteSingle(items.Current); } while (items.MoveNext());
+                return;
+            }
+
+            DataAsTree node = items.Current;
+            int nameLength = ValidateNode(node);
             SetupWriteTables();
-
-            byte[] val = null;
-
-            long maxId = this.RootNode.Transaction.Select<byte[], long>(this.RootNode.DBreezeTableName, new byte[] { 1 }).Value;
-
-            DBreeze.DataTypes.Row<string, byte[]> nodeNameIndexRow = null;
-            byte[] btNodeNameIndex = null;
-
-            bool skipToFillNameIndex = false;
-
-            foreach (var node in nodes)
+            long original = ReadCounter();
+            long maxId = original;
+            while (true)
             {
-
-                if (node == null)
-                    throw new Exception("Node can't be empty");
-
-                skipToFillNameIndex = false;
-
-                if (node.NodeId == 0)
+                maxId = WriteNode(node, nameLength, maxId);
+                try
                 {
-                    //Insert
-                    node.ParentNodeId = this.NodeId;
-                    maxId++;
-                    node.NodeId = maxId;
+                    if (!items.MoveNext())
+                        break;
+                    node = items.Current;
+                    nameLength = ValidateNode(node);
+                    if (node.NodeId == 0 && maxId == long.MaxValue)
+                        throw new OverflowException("No automatic node identifiers remain.");
                 }
-                else
+                catch
                 {
-                    if (node.NodeId == node.ParentNodeId)
-                        throw new Exception("node.NodeId can't be equal to node.ParentNodeId");
-
-                    //Update
-                    var oldRow = this.RootNode.nt2Write.Select<byte[], byte[]>(node.ParentNodeId.To_8_bytes_array_BigEndian().Concat(node.NodeId.To_8_bytes_array_BigEndian()));
-                    if (oldRow.Exists)
-                    {
-                        var oldNode = SetupNodeFromRow(oldRow);
-
-                        if (!oldNode.NodeName.Equals(node.NodeName, StringComparison.OrdinalIgnoreCase))
-                            RemoveOldNodeFromNameIndex(oldNode.NodeName, node.ParentNodeId.To_8_bytes_array_BigEndian().Concat(node.NodeId.To_8_bytes_array_BigEndian()));
-                        else
-                            skipToFillNameIndex = true;
-                    }
-                    else
-                    {
-                        if (maxId >= node.NodeId && maxId >= node.ParentNodeId)
-                        {
-                            //Such NodeId was probably deleted, and now wants to be reconnected.
-                            //We allow that
-                        }
-                        else
-                        {
-                            if (node.NodeId == node.ParentNodeId)
-                                throw new Exception("Supplied node.NodeId or node.ParentNodeId don't exist");
-                        }
-                    }
+                    // The caller can catch an input error and still commit
+                    // the valid prefix. Never attempt this after a storage failure.
+                    if (maxId != original)
+                        SaveCounter(maxId);
+                    throw;
                 }
-
-                //ParentNodeId(long),NodeId(long)
-                byte[] key = node.ParentNodeId.To_8_bytes_array_BigEndian()
-                    .Concat(node.NodeId.To_8_bytes_array_BigEndian());
-
-                if (node.NodeContent != null)
-                {
-                    node.ContentRef = this.RootNode.nt2Write.InsertDataBlock(node.ContentRef, node.NodeContent);
-                }
-                else
-                    node.ContentRef = null;
-
-                val = SetupValueRowFromNode(node, 1);
-
-                CopyInternals(node);
-
-                this.RootNode.nt2Write.Insert<byte[], byte[]>(key, val);
-
-                /*node.NodeName index support*/
-                if (!skipToFillNameIndex)
-                {
-                    nodeNameIndexRow = this.RootNode.nt3Write.Select<string, byte[]>(node.NodeName.ToLower());
-                    if (nodeNameIndexRow.Exists)
-                        btNodeNameIndex = nodeNameIndexRow.Value.Concat(key);
-                    else
-                        btNodeNameIndex = key;
-                    this.RootNode.nt3Write.Insert<string, byte[]>(node.NodeName.ToLower(), btNodeNameIndex);
-                }
-                /*-----------------------------*/
             }
-            //Latest used Id
-            this.RootNode.Transaction.Insert<byte[], long>(this.RootNode.DBreezeTableName, new byte[] { 1 }, maxId);
-
-        }//eo func
-
-
-        /// <summary>
-        /// Internal
-        /// </summary>
-        /// <param name="nameIndexRow"></param>
-        /// <param name="keyToRemove"></param>
-        /// <returns>new nameIndexRow</returns>
-        void RemoveOldNodeFromNameIndex(string oldNodeName, byte[] keyToRemove)
-        {
-            var oldNodeNameIndexRow = this.RootNode.nt3Write.Select<string, byte[]>(oldNodeName.ToLower());
-            if (oldNodeNameIndexRow.Exists)
-            {
-                byte[] val = oldNodeNameIndexRow.Value;
-                byte[] prt = null;
-                int i = 0;
-                List<byte[]> keys = new List<byte[]>();
-                int size = 0;
-                while ((prt = val.Substring(i, 16)) != null)
-                {
-                    i += 16;
-                    if (prt._ByteArrayEquals(keyToRemove))
-                        continue;
-                    size += 16;
-                    keys.Add(prt);
-                }
-
-                if (keys.Count > 0)
-                {
-                    byte[] newVal = new byte[size];
-                    i = 0;
-                    foreach (var key in keys)
-                    {
-                        newVal.CopyInside(i, key);
-                        i += 16;
-                    }
-
-                    this.RootNode.nt3Write.Insert<string, byte[]>(oldNodeName.ToLower(), newVal);
-                }
-                else
-                {
-                    this.RootNode.nt3Write.RemoveKey<string>(oldNodeName.ToLower());
-                }
-
-            }
+            SaveCounter(maxId);
         }
 
         /// <summary>
-        /// <para>Adding children to the node</para>
-        /// Table, storing data structure, must be in tran.SynchronizeTables list.
-        /// Then transaction must be Committed in the end by the programmer.
+        /// Adds or updates a node. Synchronize the tree table before writing.
         /// </summary>
-        /// <param name="nodes">Nodes to add to current node</param>
-        /// <param name="tran">Existing transaction. Table, storing data structure, must be in tran.SynchronizeTables list</param>
-        /// <param name="maximalSpeed">set it to true to gain maximal saving speed</param>
-        /// <returns>return node with setup parent id</returns>
         public DataAsTree AddNode(DataAsTree node)
         {
             CheckTransaction();
-
             if (node == null)
                 throw new Exception("Nodes is not supplied");
 
+            WriteSingle(node);
+            return node;
+        }
+
+        private void WriteSingle(DataAsTree node)
+        {
+            int nameLength = ValidateNode(node);
             SetupWriteTables();
+            SaveCounter(WriteNode(node, nameLength, ReadCounter()));
+        }
 
-            byte[] val = null;
+        private long ReadCounter() =>
+            RootNode.Transaction.Select<byte, long>(RootNode.DBreezeTableName, 1).Value;
 
-            long maxId = this.RootNode.Transaction.Select<byte[], long>(this.RootNode.DBreezeTableName, new byte[] { 1 }).Value;
+        private void SaveCounter(long id) =>
+            RootNode.Transaction.Insert<byte, long>(RootNode.DBreezeTableName, 1, id);
 
-            bool skipToFillNameIndex = false;
+        private static int ValidateNode(DataAsTree node)
+        {
+            if (node == null)
+                throw new Exception("Node can't be empty");
+            if (node.NodeId != 0 && node.NodeId == node.ParentNodeId)
+                throw new Exception("node.NodeId can't be equal to node.ParentNodeId");
+            if (string.IsNullOrEmpty(node.NodeName))
+                throw new Exception("Node name can't be empty");
+            int length = Encoding.UTF8.GetByteCount(node.NodeName);
+            if (length > 256)
+                throw new Exception("Node name can't be more then 256");
+            return length;
+        }
 
-            if (node.NodeId == 0)
+        private long WriteNode(DataAsTree node, int nameLength, long maxId)
+        {
+            var root = RootNode;
+            bool automatic = node.NodeId == 0;
+            long parent = automatic ? NodeId : node.ParentNodeId;
+            long id = automatic ? checked(Math.Max(maxId, parent) + 1) : node.NodeId;
+            byte[] key = NodeKey(parent, id);
+            string name = node.NodeName.ToLower();
+            string previousName = null;
+            byte[] pointer = null;
+
+            if (!automatic)
             {
-                //Insert
-                node.ParentNodeId = this.NodeId;
-                maxId++;
-                node.NodeId = maxId;
-            }
-            else
-            {
-                //Update
-                if (node.NodeId == node.ParentNodeId)
-                    throw new Exception("node.NodeId can't be equal to node.ParentNodeId");
-
-                var oldRow = this.RootNode.nt2Write.Select<byte[], byte[]>(node.ParentNodeId.To_8_bytes_array_BigEndian().Concat(node.NodeId.To_8_bytes_array_BigEndian()));
-                if (oldRow.Exists)
+                var old = root.nt2Write.Select<byte[], byte[]>(key);
+                if (old.Exists)
                 {
-                    var oldNode = SetupNodeFromRow(oldRow);
-
-                    if (!oldNode.NodeName.Equals(node.NodeName, StringComparison.OrdinalIgnoreCase))
-                        RemoveOldNodeFromNameIndex(oldNode.NodeName, node.ParentNodeId.To_8_bytes_array_BigEndian().Concat(node.NodeId.To_8_bytes_array_BigEndian()));
-                    else
-                        skipToFillNameIndex = true;
-                }
-                else
-                {
-                    if (maxId >= node.NodeId && maxId >= node.ParentNodeId)
-                    {
-                        //Such NodeId was probably deleted, and now wants to be reconnected.
-                        //We allow that
-                    }
-                    else
-                    {
-                        if (node.NodeId == node.ParentNodeId)
-                            throw new Exception("Supplied node.NodeId or node.ParentNodeId don't exist");
-                    }
+                    var bytes = old.Value;
+                    previousName = ReadName(bytes);
+                    // A previously returned node retains its 16-byte descriptor. Reuse
+                    // the block only when that descriptor still describes the entire value.
+                    if (node.NodeContent != null && node.ContentRef != null &&
+                        bytes.AsSpan(1, 16).SequenceEqual(node.ContentRef) &&
+                        BinaryPrimitives.ReadInt32BigEndian(node.ContentRef.AsSpan(12)) == node.NodeContent.Length)
+                        pointer = node.ContentRef;
                 }
             }
 
-
-            //ParentNodeId(long),NodeId(long)
-            byte[] key = node.ParentNodeId.To_8_bytes_array_BigEndian()
-                .Concat(node.NodeId.To_8_bytes_array_BigEndian());
-
+            // Protocol 1: version, block descriptor (or zeros), UTF-8 length, UTF-8 name.
+            var value = new byte[NameOffset + nameLength];
+            value[0] = 1;
+            value[17] = unchecked((byte)nameLength);
+            Encoding.UTF8.GetBytes(node.NodeName, value.AsSpan(NameOffset));
             if (node.NodeContent != null)
             {
-                node.ContentRef = this.RootNode.nt2Write.InsertDataBlock(node.ContentRef, node.NodeContent);
+                pointer = root.nt2Write.InsertDataBlock(pointer, node.NodeContent);
+                pointer.CopyTo(value, 1);
             }
-            else
-                node.ContentRef = null;
 
-            val = SetupValueRowFromNode(node, 1);
-
-            CopyInternals(node);
-
-            this.RootNode.nt2Write.Insert<byte[], byte[]>(key, val);
-
-            /*node.NodeName index support*/
-            if (!skipToFillNameIndex)
+            // Old databases can have a counter behind an occupied key. Skip that
+            // key without an extra lookup on the ordinary automatic-insert path.
+            while (true)
             {
-                DBreeze.DataTypes.Row<string, byte[]> nodeNameIndexRow = null;
-                byte[] btNodeNameIndex = null;
-
-                nodeNameIndexRow = nt3Write.Select<string, byte[]>(node.NodeName.ToLower());
-                if (nodeNameIndexRow.Exists)
-                    btNodeNameIndex = nodeNameIndexRow.Value.Concat(key);
-                else
-                    btNodeNameIndex = key;
-                this.RootNode.nt3Write.Insert<string, byte[]>(node.NodeName.ToLower(), btNodeNameIndex);
+                root.nt2Write.Insert(key, value, out _, out bool occupied, automatic);
+                if (!automatic || !occupied)
+                    break;
+                id = checked(id + 1);
+                key = NodeKey(parent, id);
             }
-            /*-----------------------------*/
 
+            // A content-only edit keeps the existing index and the order of duplicates.
+            bool indexed = previousName != null &&
+                (previousName == node.NodeName || UpdateOldName(previousName, key, name));
+            if (!indexed)
+            {
+                var index = root.nt3Write.Select<string, byte[]>(name);
+                root.nt3Write.Insert(name, index.Exists ? index.Value.Concat(key) : key);
+            }
 
-            //Latest used Id
-            this.RootNode.Transaction.Insert<byte[], long>(this.RootNode.DBreezeTableName, new byte[] { 1 }, maxId);
+            node.ParentNodeId = parent;
+            node.NodeId = id;
+            node.ContentRef = pointer;
+            CopyInternals(node);
+            return Math.Max(maxId, id);
+        }
 
-            return node;
+        private static bool ContainsKey(byte[] entries, byte[] key)
+        {
+            for (int i = 0; i < entries.Length; i += 16)
+                if (entries.AsSpan(i, 16).SequenceEqual(key))
+                    return true;
+            return false;
+        }
 
-        }//eo func
+        // Returns true if the existing index entry already has the desired key.
+        // Removal passes null. The stored format does not identify the writer's culture.
+        private bool UpdateOldName(string oldName, byte[] key, string destination)
+        {
+            var names = RootNode.nt3Write;
+            string name = oldName.ToLower();
+            var row = names.Select<string, byte[]>(name);
+            if (!row.Exists || !ContainsKey(row.Value, key))
+            {
+                // A different culture may have produced another key for this name.
+                // Only search the index on a miss, and finish the scan before writing.
+                row = null;
+                foreach (var candidate in names.SelectForward<string, byte[]>())
+                {
+                    if (ContainsKey(candidate.Value, key))
+                    {
+                        row = candidate;
+                        break;
+                    }
+                }
+                if (row == null)
+                    return false;
+                name = row.Key;
+            }
+            if (name == destination)
+                return true;
 
+            var entries = row.Value;
+            int kept = 0;
+            for (int i = 0; i < entries.Length; i += 16)
+            {
+                if (entries.AsSpan(i, 16).SequenceEqual(key))
+                    continue;
+                if (kept != i)
+                    entries.AsSpan(i, 16).CopyTo(entries.AsSpan(kept));
+                kept += 16;
+            }
+            if (kept == 0)
+                names.RemoveKey(name);
+            else if (kept != entries.Length)
+                names.Insert(name, entries.AsSpan(0, kept).ToArray());
+            return false;
+        }
 
         /// <summary>
         /// GetContent of a node, 

@@ -50,6 +50,9 @@ namespace DBreeze.Utils
                     sb.Append("\"");
 
                 //sb.Append(str.Replace("\"", "\\\""));
+#if DBREEZE_BISER_JSON
+                BiserJsonText.Append(sb, str);
+#else
                 foreach (var ch in str)
                 {
                     if (ch == '\"')
@@ -58,6 +61,7 @@ namespace DBreeze.Utils
                         sb.Append('\\');
                     sb.Append(ch);
                 }
+#endif
                 sb.Append("\":");
                 //AddStr(str);
                 //sb.Append(":");
@@ -71,6 +75,9 @@ namespace DBreeze.Utils
                 sb.Append("\"");
                 // sb.Append(str.Replace("\"", "\\\""));
 
+#if DBREEZE_BISER_JSON
+                BiserJsonText.Append(sb, str);
+#else
                 foreach (var ch in str)
                 {
                     if (ch == '\"')
@@ -79,6 +86,7 @@ namespace DBreeze.Utils
                         sb.Append('\\');
                     sb.Append(ch);
                 }
+#endif
                 sb.Append("\"");
             }
 
@@ -89,6 +97,23 @@ namespace DBreeze.Utils
 
             public string GetJSON(JsonSettings.JsonStringStyle style)
             {
+#if DBREEZE_BISER_JSON
+                // The builder stays open for subsequent Add calls. A snapshot
+                // contains the closing brace, which is not part of the builder.
+                if (finished == null || finished.Length != sb.Length + 1)
+                {
+                    finished = string.Create(sb.Length + 1, sb, static (target, source) =>
+                    {
+                        source.CopyTo(0, target, source.Length);
+                        target[^1] = '}';
+                    });
+                    prettified = null;
+                }
+                return style == JsonSettings.JsonStringStyle.Prettify ? Prettify() : finished;
+            }
+
+            public string GetJSON() => GetJSON(jsonSettings.JsonStringFormat);
+#else
                 this.jsonSettings.JsonStringFormat = style;
                 return GetJSON();
             }
@@ -110,15 +135,23 @@ namespace DBreeze.Utils
 
             }
 
+#endif
             string prettified = null;
             string Prettify()
             {
                 if (prettified != null)
                     return prettified;
 
+#if DBREEZE_BISER_JSON
+                StringBuilder sbp = new StringBuilder(finished.Length + 16);
+#else
                 StringBuilder sbp = new StringBuilder();
+#endif
                 int tabs = 0;
                 bool instr = false;
+#if DBREEZE_BISER_JSON
+                bool escaped = false;
+#endif
                 char prevchar = ',';
 
                 foreach (var el in finished)
@@ -164,12 +197,17 @@ namespace DBreeze.Utils
                     }
 
 
+#if DBREEZE_BISER_JSON
+                    if (el == '"' && !escaped) instr = !instr;
+                    escaped = instr && el == '\\' && !escaped;
+#else
                     if (!instr && el == '\"')
                         instr = true;
                     else if (instr && el == '\"' && prevchar != '\\')
                         instr = false;
 
 
+#endif
                     prevchar = el;
                 }
                 prettified = sbp.ToString();
@@ -246,12 +284,30 @@ namespace DBreeze.Utils
 
 
 
+#if !DBREEZE_BISER_DATES
             DateTime epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+#endif
 
             void AppendDateTime(DateTime dt)
             {
                 switch (this.jsonSettings.DateFormat)
                 {
+#if DBREEZE_BISER_DATES
+                    case JsonSettings.DateTimeStyle.Default:
+                        sb.Append("\"\\/Date(");
+                        Dates.AppendTicks(sb, dt);
+                        sb.Append(")\\/\"");
+                        break;
+                    case JsonSettings.DateTimeStyle.EpochTime:
+                        Dates.AppendTicks(sb, dt);
+                        break;
+                    case JsonSettings.DateTimeStyle.ISO:
+                        Dates.AppendIso(sb, dt);
+                        break;
+                    case JsonSettings.DateTimeStyle.Javascript:
+                        Dates.AppendIso(sb, dt.Kind == DateTimeKind.Utc ? dt : dt.ToUniversalTime());
+                        break;
+#else
                     case JsonSettings.DateTimeStyle.Default:
                         ////sb.Append("\"");
                         sb.Append("\"\\/Date(");
@@ -290,6 +346,7 @@ namespace DBreeze.Utils
                         sb.Append("\"");
                         break;
 
+#endif
                 }
             }
 
@@ -1441,6 +1498,47 @@ namespace DBreeze.Utils
             /// <returns></returns>
             public JsonEncoder Add<T>(string propertyName, IEnumerable<T> val, Action<T> f)
             {
+#if DBREEZE_BISER_JSON
+                if (val == null)
+                {
+                    if (String.IsNullOrEmpty(propertyName))
+                    {
+                        AddNull();
+                        lastchar = ']';
+                    }
+                    return this;
+                }
+
+                int length = sb.Length;
+                char previous = lastchar;
+                try
+                {
+                    if (!String.IsNullOrEmpty(propertyName)) AddProp(propertyName);
+                    sb.Append('[');
+                    lastchar = '[';
+                    foreach (var item in val)
+                    {
+                        if (lastchar != '[')
+                        {
+                            sb.Append(',');
+                            lastchar = ',';
+                        }
+                        f(item);
+                        lastchar = '}';
+                    }
+                    sb.Append(']');
+                    lastchar = ']';
+                    return this;
+                }
+                catch
+                {
+                    // An iterator or callback can fail after part of a field.
+                    sb.Length = length;
+                    lastchar = previous;
+                    finished = prettified = null;
+                    throw;
+                }
+#else
                 if (!String.IsNullOrEmpty(propertyName))
                 {
                     if (val == null)
@@ -1482,6 +1580,7 @@ namespace DBreeze.Utils
                 sb.Append("]");
                 lastchar = ']';
                 return this;
+#endif
             }
 
             /// <summary>
@@ -1493,6 +1592,9 @@ namespace DBreeze.Utils
             /// <returns></returns>
             public JsonEncoder Add<T>(IEnumerable<T> val, Action<T> f)
             {
+#if DBREEZE_BISER_JSON
+                return Add(null, val, f);
+#else
                 if (val == null)
                 {
                     AddNull();
@@ -1531,6 +1633,7 @@ namespace DBreeze.Utils
                 lastchar = ']';
                 return this;
                 //return Add(null, items, f);
+#endif
             }
 
 

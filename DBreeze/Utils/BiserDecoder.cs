@@ -13,6 +13,33 @@ namespace DBreeze.Utils
         /// </summary>
         public class Decoder
         {
+#if DBREEZE_BISER_CURSOR
+            private BiserBinaryCursor cursor;
+
+            /// <summary>Reads Biser fields from the supplied byte array.</summary>
+            public Decoder(byte[] encoded)
+            {
+                cursor = new BiserBinaryCursor(encoded);
+            }
+
+            private bool GetDigit(out ulong value) => cursor.TryReadDigit(out value);
+
+            private bool MissingOrNull()
+            {
+                if (!GetDigit(out ulong marker) || marker == 1) return true;
+                if (marker != 0 || cursor.Remaining == 0)
+                    throw new FormatException("Invalid or incomplete nullable Biser field.");
+                return false;
+            }
+
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+            private void CheckProgress(int before)
+            {
+                if (cursor.Remaining >= before)
+                    throw new InvalidOperationException("The Biser collection reader must consume an element.");
+            }
+
+#else
             internal byte[] encoded = null;
 
             /// <summary>
@@ -118,6 +145,7 @@ namespace DBreeze.Utils
                 return bt;
             }
 
+#endif
             /// <summary>
             /// Is used for checking next collection on null, before getting one of the itterators.
             /// </summary>
@@ -137,6 +165,22 @@ namespace DBreeze.Utils
             /// <returns></returns>
             public IEnumerable<Decoder> GetCollection(bool isNullChecked = false)
             {
+#if DBREEZE_BISER_CURSOR
+                if (!cursor.TryOpenCollection(isNullChecked, out var resume)) yield break;
+                try
+                {
+                    while (cursor.Remaining != 0)
+                    {
+                        int before = cursor.Remaining;
+                        yield return this;
+                        CheckProgress(before);
+                    }
+                }
+                finally
+                {
+                    cursor = resume;
+                }
+#else
 
                 ulong prot = 0;
                 if (!isNullChecked)
@@ -207,6 +251,7 @@ namespace DBreeze.Utils
                 }
 
 
+#endif
             } //eof
 
             /// <summary>
@@ -247,6 +292,7 @@ namespace DBreeze.Utils
                 GetCollection(fk, fv, dict, null, null, isNullChecked);
             }
 
+#if !DBREEZE_BISER_CURSOR
             List<ch> coldeep = new List<ch>();
             int coldeepcnt = 0;
 
@@ -258,8 +304,29 @@ namespace DBreeze.Utils
                 public bool collectionIsFinished = true;
             }
 
+#endif
             void GetCollection<K, V>(Func<K> fk, Func<V> fv, IDictionary<K, V> dict, IList<K> lst, ISet<K> set, bool isNullChecked = false)
             {
+#if DBREEZE_BISER_CURSOR
+                if (!cursor.TryOpenCollection(isNullChecked, out var resume)) return;
+                try
+                {
+                    while (cursor.Remaining != 0)
+                    {
+                        int before = cursor.Remaining;
+                        K key = fk();
+                        V value = dict == null ? default : fv();
+                        CheckProgress(before);
+                        if (dict != null) dict.Add(key, value);
+                        else if (lst != null) lst.Add(key);
+                        else set.Add(key);
+                    }
+                }
+                finally
+                {
+                    cursor = resume;
+                }
+#else
 
                 ulong prot = 0;
                 if (!isNullChecked)
@@ -344,6 +411,7 @@ namespace DBreeze.Utils
                 }
 
 
+#endif
             } //eof
 
 
@@ -357,12 +425,16 @@ namespace DBreeze.Utils
 
             public DateTime? GetDateTime_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetDateTime();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
                 if (dgt == 1)
                     return null;
                 return GetDateTime();
+#endif
             }
 
 
@@ -376,6 +448,9 @@ namespace DBreeze.Utils
 
             public long? GetLong_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetLong();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
@@ -383,6 +458,7 @@ namespace DBreeze.Utils
                     return null;
                 return GetLong();
 
+#endif
             }
 
             public ulong GetULong()
@@ -395,12 +471,16 @@ namespace DBreeze.Utils
 
             public ulong? GetULong_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetULong();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
                 if (dgt == 1)
                     return null;
                 return GetULong();
+#endif
             }
 
             public int GetInt()
@@ -413,12 +493,16 @@ namespace DBreeze.Utils
 
             public int? GetInt_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetInt();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
                 if (dgt == 1)
                     return null;
                 return GetInt();
+#endif
             }
 
             public uint GetUInt()
@@ -431,12 +515,16 @@ namespace DBreeze.Utils
 
             public uint? GetUInt_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetUInt();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
                 if (dgt == 1)
                     return null;
                 return GetUInt();
+#endif
             }
 
             public short GetShort()
@@ -449,43 +537,88 @@ namespace DBreeze.Utils
 
             public short? GetShort_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetShort();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
                 if (dgt == 1)
                     return null;
                 return GetShort();
+#endif
             }
 
             public ushort GetUShort()
             {
+#if DBREEZE_BISER_CURSOR
+                int before = cursor.Remaining;
+                if (!GetDigit(out ulong value)) return 0;
+                if (value > ushort.MaxValue || before - cursor.Remaining > 3)
+                    throw new FormatException("Biser varint exceeds UInt16.");
+                return (ushort)value;
+#elif DBREEZE_BISER_UNSIGNED
+                if (!GetDigit(out var value))
+                {
+                    if (qb == 0) return default;
+                    throw new FormatException("Incomplete Biser UInt16.");
+                }
+                // Encoder.Add(ushort) writes an unsigned varint. ZigZag is only for short.
+                if (value > ushort.MaxValue || qb > 3)
+                    throw new FormatException("Biser varint exceeds UInt16.");
+                return (ushort)value;
+#else
                 if (!this.GetDigit(out var dgt))
                     return default(ushort);
 
                 return (ushort)Biser.DecodeZigZag(dgt);
+#endif
             }
 
             public ushort? GetUShort_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetUShort();
+#elif DBREEZE_BISER_UNSIGNED
+                if (!GetDigit(out var marker))
+                {
+                    if (qb == 0) return null;
+                    throw new FormatException("Incomplete Biser UInt16 marker.");
+                }
+                if (marker == 1) return null;
+                if (marker != 0)
+                    throw new FormatException("Invalid Biser UInt16 marker.");
+                ushort value = GetUShort();
+                if (qb == 0) throw new FormatException("Missing Biser UInt16 value.");
+                return value;
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
                 if (dgt == 1)
                     return null;
                 return GetUShort();
+#endif
             }
 
             public bool GetBool()
             {
+#if DBREEZE_BISER_CURSOR
+                return cursor.TryRead(out byte value) && value == 1;
+#else
                 var bt = Read(1);
                 if (bt == null)
                     return default(bool);
                 return bt[0] == 1;
                 //return Read(1)[0] == 1;
+#endif
             }
 
             public bool? GetBool_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetBool();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
@@ -493,46 +626,63 @@ namespace DBreeze.Utils
                     return null;
 
                 return GetBool();
+#endif
             }
 
             public sbyte GetSByte()
             {
+#if DBREEZE_BISER_CURSOR
+                return cursor.TryRead(out byte value) ? (sbyte)value : (sbyte)0;
+#else
                 var bt = Read(1);
                 if (bt == null)
                     return default(sbyte);
                 return (sbyte)bt[0];
 
                 //return (sbyte)Read(1)[0];
+#endif
             }
 
             public sbyte? GetSByte_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetSByte();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
                 if (dgt == 1)
                     return null;
                 return GetSByte();
+#endif
             }
 
             public byte GetByte()
             {
+#if DBREEZE_BISER_CURSOR
+                return cursor.TryRead(out byte value) ? value : (byte)0;
+#else
                 var bt = Read(1);
                 if (bt == null)
                     return default(byte);
                 return bt[0];
 
                 //return Read(1)[0];
+#endif
             }
 
             public byte? GetByte_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetByte();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
                 if (dgt == 1)
                     return null;
                 return GetByte();
+#endif
             }
 
             public float GetFloat()
@@ -547,12 +697,16 @@ namespace DBreeze.Utils
 
             public float? GetFloat_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetFloat();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
                 if (dgt == 1)
                     return null;
                 return GetFloat();
+#endif
             }
 
             public double GetDouble()
@@ -567,6 +721,9 @@ namespace DBreeze.Utils
 
             public double? GetDouble_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetDouble();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
@@ -574,10 +731,22 @@ namespace DBreeze.Utils
                     return null;
                 return GetDouble();
 
+#endif
             }
 
             public decimal GetDecimal()
             {
+#if DBREEZE_BISER_CURSOR
+                if (!GetDigit(out ulong word)) return default;
+                Span<int> bits = stackalloc int[4];
+                bits[0] = (int)Biser.DecodeZigZag(word);
+                for (int i = 1; i < bits.Length; i++)
+                {
+                    if (!GetDigit(out word)) throw new FormatException("Incomplete Biser decimal.");
+                    bits[i] = (int)Biser.DecodeZigZag(word);
+                }
+                return new decimal(bits);
+#else
                 if (!this.GetDigit(out var dgt))
                     return default(decimal);
 
@@ -590,16 +759,21 @@ namespace DBreeze.Utils
                 this.GetDigit(out dgt);
                 bits[3] = (int)Biser.DecodeZigZag(dgt);
                 return new decimal(bits);
+#endif
             }
 
             public decimal? GetDecimal_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetDecimal();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
                 if (dgt == 1)
                     return null;
                 return GetDecimal();
+#endif
             }
 
             public char GetChar()
@@ -609,6 +783,9 @@ namespace DBreeze.Utils
 
             public char? GetChar_NULL()
             {
+#if DBREEZE_BISER_CURSOR
+                return MissingOrNull() ? null : GetChar();
+#else
                 if (!this.GetDigit(out var dgt))
                     return null;
 
@@ -616,6 +793,7 @@ namespace DBreeze.Utils
                     return null;
                 return GetChar();
 
+#endif
             }
 
             public string GetString()
@@ -671,7 +849,12 @@ namespace DBreeze.Utils
             /// <returns></returns>
             public double JSGetDouble()
             {
+#if DBREEZE_BISER_CURSOR
+                if (cursor.AtRootEnd) return default;
+                var bt = cursor.Read(9);
+#else
                 var bt = this.Read(9);
+#endif
                 if (bt == null)
                     return default(double);
                 if (BitConverter.IsLittleEndian ^ (bt[0] == 0))
@@ -682,19 +865,32 @@ namespace DBreeze.Utils
 
             public DateTime JSGetDate()
             {
+#if DBREEZE_BISER_DATES
+                return Dates.ReadJs(JSGetLong());
+#else
                 return (new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).AddMilliseconds(this.JSGetLong());
+#endif
             }
 
             public bool JSGetBool()
             {
+#if DBREEZE_BISER_CURSOR
+                return !cursor.TryRead(out byte value) || value == 1;
+#else
                 var bt = Read(1);
                 if (bt == null)
                     return true;
                 return bt[0] == 1;
+#endif
             }
 
             public byte[] JSGetByteArray()
             {
+#if DBREEZE_BISER_CURSOR
+                long length = JSGetLong();
+                if (length < 0 || length > int.MaxValue) throw new FormatException("Invalid Biser JS array length.");
+                return length == 0 ? null : cursor.Read((int)length);
+#else
                 byte[] ret = null;
 
                 var prot = this.JSGetLong();
@@ -702,6 +898,7 @@ namespace DBreeze.Utils
                     ret = Read((int)prot);
 
                 return ret;
+#endif
             }
 
             #endregion
@@ -709,6 +906,13 @@ namespace DBreeze.Utils
 
             public byte[] GetByteArray()
             {
+#if DBREEZE_BISER_CURSOR
+                if (!GetDigit(out ulong marker) || marker == 1) return null;
+                if (marker == 2) return Array.Empty<byte>();
+                if (marker != 0 || !GetDigit(out ulong length) || length > int.MaxValue)
+                    throw new FormatException("Invalid Biser array length.");
+                return cursor.Read((int)length);
+#else
                 //0 - with length, 1 - null, 2 - zero length
                 byte[] ret = null;
 
@@ -729,6 +933,7 @@ namespace DBreeze.Utils
                 }
 
                 return ret;
+#endif
             }
 
             public Guid GetGuid()

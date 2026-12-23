@@ -20,18 +20,30 @@ namespace DBreeze.Utils
     /// <typeparam name="TValue">The value type</typeparam>
     public class MultiKeyConcurrentSortedDictionary<TKey, TValue> : IDisposable where TKey : ITuple
     {
+#if DBREEZE_MULTIKEY
+        private SortedDictionary<object, object> _dict = new();
+#else
         private readonly SortedDictionary<object, object> _dict = new();
+#endif
         private readonly ReaderWriterLockSlim _lock = new(LockRecursionPolicy.NoRecursion);
 
         private int _dimension = -1;
         private long _count = 0;
 
         private readonly TKey _defaultKey = default!;
+#if DBREEZE_MULTIKEY
+        private static Func<List<object>, TKey> _impl => MultiKeyPath<TKey>.Reader.Value;
+#else
         private Func<List<object>, TKey> _impl = null!;
+#endif
 
         public MultiKeyConcurrentSortedDictionary()
         {            
+#if DBREEZE_MULTIKEY
+            _ = _impl;
+#else
             MultiKeyDictionary.CreateDeconstructDelegate(_defaultKey.Length, _defaultKey.GetType(), ref _impl);
+#endif
         }
 
         /// <summary>
@@ -49,6 +61,11 @@ namespace DBreeze.Utils
 
         public byte[]? Serialize()
         {
+#if DBREEZE_MULTIKEY
+            // The codec owns enumeration and can retain the result or call this dictionary.
+            var serialize = MultiKeyDictionary.ByteArraySerializator;
+            return serialize == null ? null : serialize(GetAll());
+#else
             if (MultiKeyDictionary.ByteArraySerializator == null) return null;
 
             _lock.EnterReadLock();
@@ -61,10 +78,30 @@ namespace DBreeze.Utils
             {
                 _lock.ExitReadLock();
             }
+#endif
+
         }
 
         public void Deserialize(byte[] data)
         {
+#if DBREEZE_MULTIKEY
+            var items = MultiKeyPath<TKey>.Decode<TValue>(data);
+            if (items == null) return;
+
+            // Run user code before taking the write lock. The replacement is private.
+            using var replacement = new MultiKeyConcurrentSortedDictionary<TKey, TValue>();
+            foreach (var (key, value) in items)
+                replacement.AddInternal(key, value);
+
+            _lock.EnterWriteLock();
+            try
+            {
+                _dict = replacement._dict;
+                _dimension = replacement._dimension;
+                _count = replacement._count;
+            }
+            finally { _lock.ExitWriteLock(); }
+#else
             if (MultiKeyDictionary.ByteArrayDeSerializator == null) return;
 
             var items = (IEnumerable<(TKey, TValue)>)MultiKeyDictionary.ByteArrayDeSerializator(data, typeof(IEnumerable<(TKey, TValue)>));
@@ -82,6 +119,8 @@ namespace DBreeze.Utils
             {
                 _lock.ExitWriteLock();
             }
+#endif
+
         }
 
         public void Add(TKey keys, TValue value)
@@ -116,9 +155,16 @@ namespace DBreeze.Utils
                     }
                     else
                     {
+#if DBREEZE_MULTIKEY
+                        currentDict[skt] = MultiKeyPath<TKey>.Branch(keys, i + 1, tp, value!, sorted: true, concurrent: true);
+                        _count++;
+                        _dimension = tp;
+                        return;
+#else
                         var newDict = new SortedDictionary<object, object>();
                         currentDict[skt] = newDict;
                         currentDict = newDict;
+#endif
                     }
                 }
                 else
@@ -143,15 +189,40 @@ namespace DBreeze.Utils
             _lock.EnterReadLock();
             try
             {
+#if DBREEZE_MULTIKEY
+                var rows = new List<(TKey, TValue)>(checked((int)_count));
+                if (_count != 0)
+                    CopyRows(_dict, new List<object>(_dimension), rows);
+                return rows;
+#else
                 return GetAllObjInternal()
                     .Select(el => ((TKey)_impl(el), (TValue)el[^1]))
                     .ToList();
+#endif
+
             }
             finally
             {
                 _lock.ExitReadLock();
             }
         }
+
+#if DBREEZE_MULTIKEY
+        // One path for the whole traversal. Only completed key/value pairs escape the lock.
+        private void CopyRows(SortedDictionary<object, object> node, List<object> path,
+            List<(TKey, TValue)> rows)
+        {
+            foreach (var pair in node)
+            {
+                path.Add(pair.Key);
+                if (path.Count == _dimension)
+                    rows.Add((_impl(path), (TValue)pair.Value));
+                else
+                    CopyRows((SortedDictionary<object, object>)pair.Value, path, rows);
+                path.RemoveAt(path.Count - 1);
+            }
+        }
+#endif
 
         private IEnumerable<List<object>> GetAllObjInternal()
         {
@@ -201,7 +272,11 @@ namespace DBreeze.Utils
                     yield return ((TKey)_impl(l), (TValue)getRes!);
                 }
             }
+#if DBREEZE_MULTIKEY
+            else if (keys.Length < _dimension)
+#else
             else if (_dimension > -1)
+#endif
             {
                 List<object> l = new();
                 foreach (var el in GetRecursByKeyStartInternal(_dict, 1, l, keys))
@@ -258,8 +333,13 @@ namespace DBreeze.Utils
             _lock.EnterWriteLock();
             try
             {
+#if DBREEZE_MULTIKEY
+                MultiKeyPath<TKey>.ValidateRemoval(keys);
+                if (_dimension == -1) return;
+#else
                 if (_dimension == -1) return;
                 if (keys.Length > _dimension) throw new ArgumentException($"Key dimension is {_dimension}");
+#endif
 
                 SortedDictionary<object, object> currentDict = _dict;
                 int tp = keys.Length;

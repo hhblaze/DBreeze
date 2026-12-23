@@ -30,7 +30,23 @@ namespace DBreeze.Transactions
         private const string ItemStart = "<string>";
         private const string ItemEnd = "</string>";
 
+#if DBREEZE_JOURNAL_STORAGE
+        private const string QueueAttribute = "dbreezeTextQueue";
+        private const string QueueFlag = " " + QueueAttribute + "=\"1\"";
+        private const string StoresAttribute = "dbreezeStores";
+        private const string FilesAttribute = "dbreezeFiles";
+        private const string ClientFilesAttribute = "dbreezeClientFiles";
+#endif
+
         internal static string Serialize(IList<string> tableNames)
+#if DBREEZE_JOURNAL_STORAGE
+            => SerializeDecision(tableNames, default);
+
+        // One storage kind per name, in the same order as the string elements.
+        // Old readers ignore attributes of the enclosing ArrayOfString.
+        internal static string SerializeDecision(IList<string> tableNames, ReadOnlySpan<char> stores, bool textQueue = false,
+            string[] files = null)
+#endif
         {
             if (tableNames == null)
                 throw new ArgumentNullException("tableNames");
@@ -38,6 +54,24 @@ namespace DBreeze.Transactions
                 throw new InvalidDataException("A transaction journal payload must contain at least one table name.");
 
             int estimatedCapacity = 35;
+#if DBREEZE_JOURNAL_STORAGE
+            if (!stores.IsEmpty)
+                estimatedCapacity += StoresAttribute.Length + 4 + stores.Length;
+            // Remote decisions use a single list of client disk path tokens,
+            // server table numbers or '-' for memory. Local decisions keep
+            // their existing storage list and relative file tokens.
+            string fileAttribute = stores.IsEmpty ? ClientFilesAttribute : FilesAttribute;
+            if (files != null)
+            {
+                if ((!stores.IsEmpty && files.Length != stores.Length) || files.Length != tableNames.Count)
+                    throw new InvalidDataException("Invalid transaction journal file list.");
+                estimatedCapacity += fileAttribute.Length + 3 + files.Length;
+                foreach (string file in files)
+                    estimatedCapacity = checked(estimatedCapacity + file.Length);
+            }
+            if (textQueue)
+                estimatedCapacity += QueueFlag.Length;
+#endif
             for (int i = 0; i < tableNames.Count; i++)
             {
                 string tableName = tableNames[i];
@@ -47,7 +81,22 @@ namespace DBreeze.Transactions
             }
 
             StringBuilder payload = new StringBuilder(estimatedCapacity);
-            payload.Append("<ArrayOfString>\n");
+#if DBREEZE_JOURNAL_STORAGE
+            if (!stores.IsEmpty || files != null || textQueue)
+            {
+                payload.Append(RootStart);
+                if (!stores.IsEmpty)
+                    payload.Append(' ').Append(StoresAttribute).Append("=\"").Append(stores).Append('"');
+                // Tokens contain only decimal digits, '-' or '~' followed by Base64.
+                if (files != null)
+                    payload.Append(' ').Append(fileAttribute).Append("=\"").AppendJoin(' ', files).Append('"');
+                if (textQueue)
+                    payload.Append(QueueFlag);
+                payload.Append(">\n");
+            }
+            else
+#endif
+                payload.Append("<ArrayOfString>\n");
             for (int i = 0; i < tableNames.Count; i++)
             {
                 payload.Append(ItemStart);
@@ -60,20 +109,38 @@ namespace DBreeze.Transactions
         }
 
         internal static List<string> Deserialize(string payload)
+#if DBREEZE_JOURNAL_STORAGE
+            => DeserializeDecision(payload, out _, out _, out _);
+
+        internal static List<string> DeserializeDecision(string payload, out string stores, out bool textQueue, out string[] files)
         {
+            stores = null;
+            files = null;
+            textQueue = false;
+#else
+        {
+#endif
             if (IsNullOrWhiteSpace(payload))
                 throw new InvalidDataException("The transaction journal payload is empty.");
 
             int offset = SkipWhitespace(payload, 0);
             if (StartsWith(payload, offset, "<?xml") || StartsWith(payload, offset, RootStart))
+#if DBREEZE_JOURNAL_STORAGE
+                return DeserializeRooted(payload, out stores, out textQueue, out files);
+#else
                 return DeserializeRooted(payload);
+#endif
             if (StartsWith(payload, offset, ItemStart))
                 return DeserializeLegacyFragment(payload, offset);
 
             throw new InvalidDataException("The transaction journal payload format is unknown.");
         }
 
+#if DBREEZE_JOURNAL_STORAGE
+        private static List<string> DeserializeRooted(string payload, out string stores, out bool textQueue, out string[] files)
+#else
         private static List<string> DeserializeRooted(string payload)
+#endif
         {
             List<string> tableNames = new List<string>();
             XmlReaderSettings settings = new XmlReaderSettings();
@@ -99,6 +166,19 @@ namespace DBreeze.Transactions
                     if (reader.IsEmptyElement)
                         throw new InvalidDataException("The transaction journal payload contains no table names.");
 
+#if DBREEZE_JOURNAL_STORAGE
+                    stores = reader.GetAttribute(StoresAttribute);
+                    string localFiles = reader.GetAttribute(FilesAttribute);
+                    string clientFiles = reader.GetAttribute(ClientFilesAttribute);
+                    if ((clientFiles != null && (stores != null || localFiles != null)) ||
+                        (localFiles != null && stores == null))
+                        throw new InvalidDataException("Inconsistent transaction journal file attributes.");
+                    files = (clientFiles ?? localFiles)?.Split(' ');
+                    string flag = reader.GetAttribute(QueueAttribute);
+                    if (flag != null && flag != "1")
+                        throw new InvalidDataException("Invalid transaction journal text queue flag.");
+                    textQueue = flag != null;
+#endif
                     reader.ReadStartElement();
                     while (reader.MoveToContent() == XmlNodeType.Element)
                     {
@@ -112,6 +192,13 @@ namespace DBreeze.Transactions
 
                     if (reader.NodeType != XmlNodeType.EndElement || reader.LocalName != RootElement)
                         throw new InvalidDataException("The transaction journal XML is truncated.");
+#if DBREEZE_JOURNAL_STORAGE
+                    if (stores != null && (stores.Length != tableNames.Count ||
+                        stores.AsSpan().IndexOfAnyExcept('D', 'M') >= 0))
+                        throw new InvalidDataException("Invalid transaction journal participant storage list.");
+                    if (files != null && files.Length != tableNames.Count)
+                        throw new InvalidDataException("Invalid transaction journal file list.");
+#endif
                     reader.ReadEndElement();
                     if (reader.MoveToContent() != XmlNodeType.None)
                         throw new InvalidDataException("The transaction journal XML contains trailing data.");

@@ -8,10 +8,13 @@ internal static class ModernSourceIsolationTests
         "NET8_0",
         "NET8_0_OR_GREATER",
         "NET8_OR_GREATER",
+        "NET11_0",
+        "NET11_0_OR_GREATER",
+        "NET11_OR_GREATER",
     };
 
     private static readonly Regex ForbiddenDirective = new(
-        @"^\s*#(?:if|elif)\b[^\r\n]*\b(?:NET8_0(?:_OR_GREATER)?|NET8_OR_GREATER)\b",
+        @"^\s*#(?:if|elif)\b[^\r\n]*\bNET(?:8|11)(?:_0(?:_OR_GREATER)?|_OR_GREATER)\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Multiline);
 
     private static readonly string[] ModernOwnedSources =
@@ -28,7 +31,8 @@ internal static class ModernSourceIsolationTests
         repositoryRoot = ValidateRepositoryRoot(repositoryRoot);
         VerifyDetectorContracts();
         VerifySourceTrees(repositoryRoot);
-        VerifyNet8Project(repositoryRoot);
+        VerifyModernProject(repositoryRoot, "DBreeze.Net8");
+        VerifyModernProject(repositoryRoot, "DBreeze.Net11");
         VerifyDeployer(repositoryRoot);
     }
 
@@ -87,7 +91,7 @@ internal static class ModernSourceIsolationTests
     private static void VerifySourceTrees(string repositoryRoot)
     {
         var violations = new List<string>();
-        foreach (string sourceRootName in new[] { "DBreeze", "DBreeze.Net8" })
+        foreach (string sourceRootName in new[] { "DBreeze", "DBreeze.Net8", "DBreeze.Net11" })
         {
             string sourceRoot = Path.Combine(repositoryRoot, sourceRootName);
             foreach (string file in Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories))
@@ -117,7 +121,7 @@ internal static class ModernSourceIsolationTests
         if (violations.Count != 0)
         {
             throw new InvalidDataException(
-                "Exact Net8 preprocessor directives are forbidden in DBreeze library source:\n" +
+                "Exact Net8/Net11 preprocessor directives are forbidden in DBreeze library source:\n" +
                 String.Join("\n", violations));
         }
     }
@@ -127,12 +131,28 @@ internal static class ModernSourceIsolationTests
             .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             .Any(value => String.Equals(value, segment, StringComparison.OrdinalIgnoreCase));
 
-    private static void VerifyNet8Project(string repositoryRoot)
+    private static void VerifyModernProject(string repositoryRoot, string name)
     {
-        string projectPath = Path.Combine(repositoryRoot, "DBreeze.Net8", "DBreeze.Net8.csproj");
+        string projectPath = Path.Combine(repositoryRoot, name, name + ".csproj");
         XDocument project = XDocument.Load(projectPath, LoadOptions.PreserveWhitespace);
 
-        string[] manualSymbols = project.Descendants()
+        string propsPath = Path.Combine(repositoryRoot, "DBreeze.Net8", "DBreeze.Modern.props");
+        if (!project.Descendants("Import").Any(node =>
+            ((string)node.Attribute("Project"))?.EndsWith("DBreeze.Modern.props", StringComparison.Ordinal) == true))
+            throw new InvalidDataException(name + " must import the shared source list.");
+        var elements = project.Descendants().Concat(XDocument.Load(propsPath).Descendants());
+
+        // The shipping Deployer passes DefineConstants as an MSBuild global property.
+        // Without this opt-in the project cannot append its DBREEZE_* symbols.
+        string localProperties = (string)project.Root.Attribute("TreatAsLocalProperty") ?? String.Empty;
+        if (!localProperties.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Contains("DefineConstants", StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                name + " must allow project symbols to extend the deployer's /p:DefineConstants.");
+        }
+
+        string[] manualSymbols = elements
             .Where(element => element.Name.LocalName == "DefineConstants")
             .SelectMany(element => element.Value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             .Where(IsForbiddenSymbol)
@@ -141,11 +161,11 @@ internal static class ModernSourceIsolationTests
         if (manualSymbols.Length != 0)
         {
             throw new InvalidDataException(
-                "DBreeze.Net8.csproj manually defines target-framework symbols: " +
+                name + " manually defines target-framework symbols: " +
                 String.Join(", ", manualSymbols));
         }
 
-        string[] includes = project.Descendants()
+        string[] includes = elements
             .Where(element => element.Name.LocalName == "Compile")
             .Select(element => (string)element.Attribute("Include"))
             .Where(value => !String.IsNullOrWhiteSpace(value))
@@ -161,7 +181,7 @@ internal static class ModernSourceIsolationTests
 
             string forbiddenLink = NormalizeProjectPath(@"..\DBreeze\" + relativeSource);
             if (includes.Contains(forbiddenLink, StringComparer.OrdinalIgnoreCase))
-                throw new InvalidDataException("DBreeze.Net8.csproj still links legacy source: " + forbiddenLink);
+                throw new InvalidDataException(name + " still links legacy source: " + forbiddenLink);
         }
     }
 
@@ -171,32 +191,35 @@ internal static class ModernSourceIsolationTests
     private static void VerifyDeployer(string repositoryRoot)
     {
         string deployerPath = Path.Combine(repositoryRoot, "Deployment", "Deployer", "Deployer", "Program.cs");
-        string invocation = File.ReadLines(deployerPath).SingleOrDefault(line =>
-            line.Contains("Utils.Compile", StringComparison.Ordinal) &&
-            line.Contains(@"DBreeze.Net8\DBreeze.Net8.csproj", StringComparison.Ordinal));
-        if (invocation == null)
-            throw new InvalidDataException("The Net8 deployer compile invocation was not found or is not unique.");
+        string[] lines = File.ReadAllLines(deployerPath);
+        const string prefix = "const string modernSymbols = ";
+        string declaration = lines.Single(line => line.TrimStart().StartsWith(prefix, StringComparison.Ordinal));
+        var symbols = ExtractStringLiterals(declaration).Single().Split(';').ToHashSet(StringComparer.Ordinal);
+        if (!symbols.SetEquals(new[] { "TRACE", "RELEASE", "NETCOREAPP1_0", "NET40", "NETCOREAPP2_0",
+            "NET50", "NET6FUNC", "NET6_0" }))
+            throw new InvalidDataException("Review the shared Net8 and Net11 deployment symbols.");
 
+        foreach (string version in new[] { "8", "11" })
+        {
+            string project = $@"DBreeze.Net{version}\DBreeze.Net{version}.csproj";
+            string invocation = lines.Single(line => line.Contains("Utils.Compile(", StringComparison.Ordinal)
+                && line.Contains(project, StringComparison.Ordinal));
+            VerifyCompile(invocation, version);
+        }
+    }
+
+    private static void VerifyCompile(string invocation, string version)
+    {
         string argumentsText = invocation.Substring(invocation.IndexOf("Utils.Compile(", StringComparison.Ordinal) +
             "Utils.Compile(".Length);
         int closing = argumentsText.LastIndexOf(')');
         if (closing < 0)
-            throw new InvalidDataException("The Net8 deployer compile invocation is malformed.");
+            throw new InvalidDataException("The deployer compile invocation is malformed.");
 
         string[] arguments = SplitTopLevelArguments(argumentsText.Substring(0, closing));
-        if (arguments.Length != 7)
-            throw new InvalidDataException("Unexpected Net8 deployer argument count: " + arguments.Length);
-
-        string[] compilationSymbols = ExtractStringLiterals(arguments[4])
-            .SelectMany(value => value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .ToArray();
-        string[] forbidden = compilationSymbols.Where(IsForbiddenSymbol).Distinct(StringComparer.Ordinal).ToArray();
-        if (forbidden.Length != 0)
-        {
-            throw new InvalidDataException(
-                "The Net8 deployer manually supplies target-framework compilation symbols: " +
-                String.Join(", ", forbidden));
-        }
+        if (arguments.Length != 7 || arguments[4] != "modernSymbols" ||
+            arguments[3] != $"\"net{version}.0\"" || arguments[6] != $"\"NET{version}_0\"")
+            throw new InvalidDataException("Unexpected deployment arguments for Net" + version);
     }
 
     private static bool IsForbiddenSymbol(string symbol) =>
@@ -273,6 +296,8 @@ internal static class ModernSourceIsolationTests
     {
         foreach (string directive in new[]
                  {
+                     "#if NET11_0",
+                     "#elif NET11_0_OR_GREATER",
                      "#if NET8_0",
                      " #elif NET8_0_OR_GREATER",
                      "#if NET8_OR_GREATER && RELEASE",

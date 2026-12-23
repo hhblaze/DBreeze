@@ -54,12 +54,13 @@ namespace Deployer
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
-            //// Enter in the command line arguments, everything you would enter after the executable name itself
-            //start.Arguments = folder;
-            //// Enter the executable to run, including the complete path
-            //start.FileName = msbldpath;
-            //// Do you want to show a console window?
-            //start.WindowStyle = ProcessWindowStyle.Normal;
+            if (msbldpath == "dotnet.exe")
+            {
+                // Visual Studio 2022 still builds the legacy targets. Use the installed SDK for .NET 11.
+                start.FileName = Environment.GetEnvironmentVariable("DBREEZE_DOTNET") ?? msbldpath;
+                start.WorkingDirectory = Path.GetFullPath(Path.Combine(Program.MyPath, @"..\.."));
+                start.Arguments = $@"msbuild ""{folder}"" -restore -t:Rebuild -p:Configuration=Release -p:{targetFrameworkName}={targetFramework} -p:DefineConstants={compilationSymbols.Replace(";", "%3B")}";
+            }
 
             int exitCode = 0;
 
@@ -90,6 +91,7 @@ namespace Deployer
             {
                 try
                 {
+                    Directory.CreateDirectory(Path.Combine(Program.MyPath, destinationFolder));
                     File.Copy(Program.MyPath + @"..\..\" + releaseFolder + @"\DBreeze.dll", Program.MyPath + destinationFolder + @"\DBreeze.dll", true);
                     File.Copy(Program.MyPath + @"..\..\" + releaseFolder + @"\DBreeze.XML", Program.MyPath + destinationFolder + @"\DBreeze.XML", true);
                 }

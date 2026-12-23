@@ -11,7 +11,7 @@ using DBreeze.Storage.RemoteInstance;
 
 namespace DBreeze
 {
-    public class DBreezeConfiguration : IDisposable
+    public partial class DBreezeConfiguration : IDisposable
     {
         Backup _backup = new Backup();
 
@@ -45,10 +45,12 @@ namespace DBreeze
             }
         }
 
+#if !DBREEZE_BOUND_CONFIGURATION
         /// <summary>
         /// Folder where will reside DBreeze database files
         /// </summary>
         public string DBreezeDataFolderName { get; set; }
+#endif
 
         public enum eStorage
         {
@@ -60,11 +62,13 @@ namespace DBreeze
             RemoteInstance
         }
 
+#if !DBREEZE_BOUND_CONFIGURATION
         /// <summary>
         /// DISK, MEMORY or Remote Instance. DEFAULT IS DISK,
         /// DBreezeDataFolderName must be supplied.
         /// </summary>
         public eStorage Storage { get; set; }
+#endif
 
 
         /// <summary>

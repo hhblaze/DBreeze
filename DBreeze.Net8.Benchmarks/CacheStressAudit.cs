@@ -168,7 +168,10 @@ internal static class CacheStressAudit
         Check(tables.All(t => t != null), "Synthetic cache creation failed.");
         ConstructorInfo nodeCtor = CacheType("CommittedReadNode").GetConstructors(Instance).Single();
         ConstructorInfo keyCtor = CacheType("CommittedReadNodeCacheKey").GetConstructors(Instance).Single();
-        object[] nodes = Enumerable.Range(0, tableCount * 5000).Select(_ => nodeCtor.Invoke(new object[] { new ulong[257] })).ToArray();
+        bool legacyNode = nodeCtor.GetParameters().Length == 1;
+        object[] nodes = Enumerable.Range(0, tableCount * 5000).Select(i => nodeCtor.Invoke(legacyNode
+            ? new object[] { new ulong[257] }
+            : new object[] { (ulong)(i % 5000), 0, new ulong[257] })).ToArray();
         object[] cacheKeys = Enumerable.Range(0, 5000).Select(i => keyCtor.Invoke(new object[] { 0L, (ulong)i })).ToArray();
         Action<object, object, object> admit = BindAdmit(manager);
         var result = new CacheStressMeasurement { Operations = nodes.Length, Checksum = $"admissions={nodes.Length};tables={tableCount}" };

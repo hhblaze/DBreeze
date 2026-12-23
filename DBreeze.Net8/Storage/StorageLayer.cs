@@ -4,6 +4,7 @@
 */
 using System;
 using System.Runtime.CompilerServices;
+using System.IO;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -20,7 +21,26 @@ namespace DBreeze.Storage
       
         IStorage _tableStorage = null;        
         
+        internal bool CommitOutcomeUnknown => _tableStorage is RISR { CommitOutcomeUnknown: true };
+        // Preserve interface dispatch for custom storage layers.
+        internal MSR MemoryForAppend => GetType() == typeof(StorageLayer) ? _tableStorage as MSR : null;
+        // A trie can transfer freshly serialized buffers directly to the backend.
+        internal IStorage StorageForSerializedWrites => _tableStorage;
+        internal bool IsMemory => _tableStorage is MSR;
+        internal bool IsLocalDisk => _tableStorage is FSR;
+        internal void RestoreFromDisk(FSR.RestoreFiles files) => ((FSR)_tableStorage).RestoreFromDisk(files);
+        internal void ValidateOpenRestoreSource() => ((FSR)_tableStorage).ValidateOpenSource();
+        internal bool IsLocal => _tableStorage is FSR or MSR;
+
         public StorageLayer(string fileName, TrieSettings trieSettings, DBreezeConfiguration configuration)
+            : this(fileName, trieSettings, configuration, null, false, false, FileMode.OpenOrCreate) { }
+
+        internal StorageLayer(string fileName, TrieSettings trieSettings, DBreezeEngine owner,
+            bool restoreSource = false, bool userTable = false, FileMode mode = FileMode.OpenOrCreate)
+            : this(fileName, trieSettings, owner.Configuration, owner, restoreSource, userTable, mode) { }
+
+        private StorageLayer(string fileName, TrieSettings trieSettings, DBreezeConfiguration configuration,
+            DBreezeEngine owner, bool restoreSource, bool userTable, FileMode mode)
         {
             if (trieSettings == null)
                 throw new ArgumentNullException("trieSettings");
@@ -29,13 +49,20 @@ namespace DBreeze.Storage
             if (trieSettings.POINTER_LENGTH < 1 || trieSettings.POINTER_LENGTH > 8)
                 throw new ArgumentOutOfRangeException("trieSettings.POINTER_LENGTH", "POINTER_LENGTH must be between 1 and 8 bytes.");
 
+            // The offline placement helper uses the public StorageLayer
+            // constructor without an engine. It may still reject the operation.
+            var cleanup = owner == null ? FSR.RollbackCleanup.Standalone
+                : userTable && owner.HasRegisteredPlacement ? FSR.RollbackCleanup.PreserveIdentity
+                : FSR.RollbackCleanup.Recreate;
+
             if (trieSettings.StorageWasOverriden)
             {
                 switch (trieSettings.AlternativeTableStorageType)
                 {
                     case DBreezeConfiguration.eStorage.DISK:
 
-                        _tableStorage = (IStorage) new FSR(fileName, trieSettings, configuration);
+                        _tableStorage = new FSR(fileName, trieSettings, configuration, restoreSource, userTable, mode,
+                            cleanup);
 
                         break;
                     case DBreezeConfiguration.eStorage.MEMORY:
@@ -45,7 +72,8 @@ namespace DBreeze.Storage
                         break;
                     case DBreezeConfiguration.eStorage.RemoteInstance:
 
-                        _tableStorage = (IStorage)new RISR(fileName, trieSettings, configuration);
+                        _tableStorage = new RISR(fileName, trieSettings, configuration,
+                            owner == null ? configuration.RICommunicator : owner.RemoteTransport, stopOnUnconfirmedCommit: true);
 
                         break;
                     default:
@@ -58,7 +86,8 @@ namespace DBreeze.Storage
                 {
                     case DBreezeConfiguration.eStorage.DISK:
 
-                        _tableStorage = (IStorage)new FSR(fileName, trieSettings, configuration);
+                        _tableStorage = new FSR(fileName, trieSettings, configuration, restoreSource, userTable, mode,
+                            cleanup);
 
                         break;
                     case DBreezeConfiguration.eStorage.MEMORY:
@@ -68,7 +97,8 @@ namespace DBreeze.Storage
                         break;
                     case DBreezeConfiguration.eStorage.RemoteInstance:
 
-                        _tableStorage = (IStorage)new RISR(fileName, trieSettings, configuration);
+                        _tableStorage = new RISR(fileName, trieSettings, configuration,
+                            owner == null ? configuration.RICommunicator : owner.RemoteTransport, stopOnUnconfirmedCommit: true);
 
                         break;
                     default:
@@ -103,6 +133,10 @@ namespace DBreeze.Storage
             _tableStorage.Commit();
         }
 
+        /// <summary>
+        /// Restores overwritten bytes and ends the current preparation.
+        /// Previously appended bytes can remain in the physical address space.
+        /// </summary>
         public void Rollback()
         {
             _tableStorage.Rollback();
@@ -118,6 +152,7 @@ namespace DBreeze.Storage
             _tableStorage.TransactionalCommitIsFinished();
         }
 
+        /// <inheritdoc cref="Rollback"/>
         public void TransactionalRollback()
         {
             _tableStorage.TransactionalRollback();
@@ -128,15 +163,38 @@ namespace DBreeze.Storage
             _tableStorage.RecreateFiles();
         }
 
+        /// <summary>
+        /// Writes the supplied bytes at the given offset. The caller can reuse
+        /// the array after this call returns, including before commit.
+        /// </summary>
         public void Table_WriteByOffset(long offset, byte[] data)
         {
-            _tableStorage.Table_WriteByOffset(offset, data);
+            switch (_tableStorage)
+            {
+                case FSR disk:
+                    disk.WriteByOffset(offset, data, copyInput: true);
+                    break;
+                case MSR memory:
+                    memory.WriteByOffset(offset, data, copyInput: true);
+                    break;
+                case RISR remote:
+                    remote.WriteByOffset(offset, data, copyInput: true);
+                    break;
+                default:
+                    throw new InvalidOperationException("Unsupported table storage.");
+            }
         }
 
+        /// <inheritdoc cref="Table_WriteByOffset(long, byte[])"/>
         public void Table_WriteByOffset(byte[] offset, byte[] data)
         {
-            _tableStorage.Table_WriteByOffset(offset, data);
+            Table_WriteByOffset((long)offset.DynamicLength_To_UInt64_BigEndian(), data);
         }
+
+        /// <summary>
+        /// Appends the supplied bytes. The caller can reuse the array after
+        /// this call returns, including before commit.
+        /// </summary>
 
         public byte[] Table_WriteToTheEnd(byte[] data)
         {

@@ -43,13 +43,15 @@ namespace DBreeze.LianaTrie
         public uint ValueFullLength = 0;
         internal bool ValueIsNull;
         internal long CommittedValueEpoch;
-        // Set only by the committed direct-key fast path. Traversal rows must keep using FSR's
-        // directional windows; routing them through mmap loses forward/backward read-ahead.
-        internal bool PreferCommittedPointRead;
+        // A point lookup knows its key. A direct link also needs an exact payload
+        // length check. Iterators keep the default directional read-ahead path.
+        internal enum ValueReadKind : byte { Default, CommittedPoint, Direct, BorrowedTerminal, ShortIterator }
+        internal ValueReadKind ReadKind;
+        internal bool PreferCommittedPointRead => ReadKind == ValueReadKind.CommittedPoint;
 
         DateTime TableFixTime => _root.StorageIncarnation;
 
-        internal byte[] RecordPointer => _linkToValue;
+        internal byte[] RecordPointer => _linkToValue is ExposedLink link ? link.Bytes : (byte[])_linkToValue;
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         internal void EnsureStorageIncarnation(DateTime current)
@@ -79,29 +81,135 @@ namespace DBreeze.LianaTrie
         ///// </summary>
         //public byte[] Value { get; set; }
 
-        private byte[] _linkToValue = null;
-        /// <summary>
-        /// Experimental, instead of Value, we supply link to the value
-        /// </summary>
-        public byte[] LinkToValue
+        // Ordinary lookups keep only the byte array. Once it is shared with the
+        // caller, retain its numeric address to detect later in-place edits.
+        private object _linkToValue;
+
+        private sealed class ExposedLink
+        {
+            internal byte[] Bytes;
+            internal ulong Address;
+        }
+
+        // Lookups and iterators may already have populated the value or its header.
+        internal void InitializeLink(byte[] pointer)
+        {
+            _linkToValue = pointer;
+            _exists = pointer.AsSpan().ContainsAnyExcept((byte)0);
+        }
+
+        // A lazy writer follows the live node until the first read of its link
+        // or value. A branch switch can leave it on the previous node instead.
+        internal void InitializeTerminalLink(byte[] pointer, bool lazyWriter)
+        {
+            InitializeLink(lazyWriter ? pointer : (byte[])pointer.Clone());
+            if (lazyWriter)
+                ReadKind = ValueReadKind.BorrowedTerminal;
+        }
+
+        internal static ulong DecodeAddress(byte[] pointer)
+        {
+            ReadOnlySpan<byte> address = pointer.AsSpan().TrimStart((byte)0);
+            if (address.IsEmpty || address.Length > sizeof(long) ||
+                (address.Length == sizeof(long) && address[0] >= 0x80))
+                return 0;
+            return CommittedReadNode.ReadPointer(pointer, pointer.Length - address.Length, address.Length);
+        }
+
+        private void ResetValue(ulong address)
+        {
+            _exists = address != 0;
+            Value = null;
+            ValueIsReadOut = false;
+            ValueStartPointer = -1;
+            ValueFullLength = 0;
+            ValueIsNull = false;
+            CommittedValueEpoch = 0;
+            if (ReadKind != ValueReadKind.Direct)
+                ReadKind = ValueReadKind.Default;
+        }
+
+        private void RefreshLink(bool captureTerminal = true)
+        {
+            if (ReadKind == ValueReadKind.BorrowedTerminal)
+            {
+                var pointer = (byte[])_linkToValue;
+                if (captureTerminal)
+                {
+                    pointer = (byte[])pointer.Clone();
+                    _linkToValue = pointer;
+                    ReadKind = ValueReadKind.Default;
+                }
+                _exists = pointer.AsSpan().ContainsAnyExcept((byte)0);
+            }
+            else if (_linkToValue is ExposedLink link)
+            {
+                ulong current = DecodeAddress(link.Bytes);
+                if (link.Address != current)
+                {
+                    link.Address = current;
+                    ResetValue(current);
+                }
+            }
+        }
+
+        internal bool HasLoadedValue
         {
             get
             {
-                if (TableFixTime != _root.Tree.Storage.StorageFixTime)
-                    throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TABLE_WAS_CHANGED_LINKS_ARE_NOT_ACTUAL, new Exception());
-
-                return _linkToValue;
+                if (ValueIsReadOut)
+                    RefreshLink();
+                return ValueIsReadOut;
             }
+        }
+
+        // Internal readers need the same lifetime and mutation checks as the
+        // public getter, but do not expose an array to the caller.
+        internal byte[] CheckedRecordPointer
+        {
+            get
+            {
+                EnsureStorageIncarnation(_root.Tree.Storage.StorageFixTime);
+                RefreshLink();
+                return RecordPointer;
+            }
+        }
+
+        internal byte[] GetTypedLink()
+        {
+            byte[] pointer = CheckedRecordPointer;
+            // A short pointer is copied by enlargement, so the caller cannot edit it.
+            return pointer != null && pointer.Length >= 8 ? ExposeLink(pointer) : pointer.EnlargeByteArray_BigEndian(8);
+        }
+
+        private byte[] ExposeLink(byte[] pointer)
+        {
+            if (_linkToValue is ExposedLink)
+                return pointer;
+            if (ReferenceEquals(pointer, _root.EmptyPointer))
+                pointer = new byte[pointer.Length];
+            _linkToValue = new ExposedLink { Bytes = pointer, Address = DecodeAddress(pointer) };
+            return pointer;
+        }
+
+        /// <summary>
+        /// Physical value link. Assignment clears the cached value and its location,
+        /// leaving Key unchanged. Null, zero and offsets outside positive Int64
+        /// indicate a missing row. A nonzero address alone cannot prove record identity.
+        /// The returned array is mutable. In-place changes are observed at the next
+        /// link, existence or value read.
+        /// </summary>
+        public byte[] LinkToValue
+        {
+            get => ExposeLink(CheckedRecordPointer);
             set
             {
-                this._linkToValue = value;
-
-                this._exists = !value._IfPointerIsEmpty((ushort)this._linkToValue.Length);
-
-                //if (this._root._IfPointerIsEmpty(value))
-                //    this._exists = false;
-                //else
-                //    this._exists = true;
+                ulong address = DecodeAddress(value);
+                var link = _linkToValue as ExposedLink ?? new ExposedLink();
+                link.Bytes = value;
+                link.Address = address;
+                _linkToValue = link;
+                ResetValue(address);
             }
         }
 
@@ -118,6 +226,8 @@ namespace DBreeze.LianaTrie
                 if (TableFixTime != _root.Tree.Storage.StorageFixTime)
                     throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TABLE_WAS_CHANGED_LINKS_ARE_NOT_ACTUAL, new Exception());
 
+                // Constructing a typed row reads Exists before the value is requested.
+                RefreshLink(captureTerminal: false);
                 return this._exists;
             }
 
@@ -132,6 +242,7 @@ namespace DBreeze.LianaTrie
         /// <returns></returns>
         public byte[] GetPartialValue(uint startIndex, uint length, bool useCache)
         {
+            RefreshLink();
             if (ValueIsReadOut)
             {
                 if (this.Value == null)
@@ -176,16 +287,40 @@ namespace DBreeze.LianaTrie
 
                     long valueOffset = checked(ValueStartPointer + startIndex);
                     return _root.Tree.Storage.Table_ReadRecordContinuation(useCache,
-                        checked((long)LinkToValue.DynamicLength_To_UInt64_BigEndian()),
+                        checked((long)RecordPointer.DynamicLength_To_UInt64_BigEndian()),
                         valueOffset, (int)length);
                 }
 
-                return this._root.Tree.Cache.ReadValuePartially(this.LinkToValue, startIndex, length, useCache, out ValueStartPointer, out ValueFullLength);
+                return this._root.Tree.Cache.ReadValuePartially(RecordPointer, startIndex, length, useCache, out ValueStartPointer, out ValueFullLength);
             }
 
             return null;
         }
 
+
+        internal void EnsureCompleteValue(byte[] value)
+        {
+            if ((value?.Length ?? 0) != ValueFullLength)
+                throw new InvalidOperationException("Truncated direct record value.");
+        }
+
+        private byte[] ReadDirectValue(bool useCache)
+        {
+            var storage = _root.DirectStorage;
+            byte[] value;
+            if (useCache)
+                value = storage.ReadCommittedValue(this, point: true, full: true, 0, 0);
+            else
+            {
+                EnsureStorageIncarnation(storage.StorageFixTime);
+                using var reader = storage.BeginRecordRead(false);
+                CommittedValueRead.Refresh(this, reader);
+                value = ValueIsNull ? null : ValueFullLength == 0 ? Array.Empty<byte>() :
+                    reader.Read(ValueStartPointer, (int)ValueFullLength);
+            }
+            EnsureCompleteValue(value);
+            return value;
+        }
 
         /// <summary>
         /// Returns either value as byte array or null if value doesn't exist
@@ -194,11 +329,14 @@ namespace DBreeze.LianaTrie
         /// <returns></returns>
         public byte[] GetFullValue(bool useCache)
         {
+            RefreshLink();
             if (ValueIsReadOut)
             {
                 return this.Value;
             }
 
+            if (ReadKind == ValueReadKind.Direct && _exists)
+                return ReadDirectValue(useCache);
             if (useCache && _exists)
                 return _root.Tree.Cache.ReadCommittedFullValue(this);
             if (Exists)
@@ -210,12 +348,17 @@ namespace DBreeze.LianaTrie
                     if (ValueFullLength == 0)
                         return Array.Empty<byte>();
 
+                    // A clean writer may use the mapped file, but must keep the original
+                    // offset and length. A later draft must still overlay the file.
+                    if (PreferCommittedPointRead && !_root.Tree.TableIsModified &&
+                        _root.Tree.Storage is StorageLayer { IsLocalDisk: true } disk)
+                        return disk.ReadCommittedPointProbe(ValueStartPointer, (int)ValueFullLength, out _);
                     return _root.Tree.Storage.Table_ReadRecordContinuation(useCache,
-                        checked((long)LinkToValue.DynamicLength_To_UInt64_BigEndian()),
+                        checked((long)RecordPointer.DynamicLength_To_UInt64_BigEndian()),
                         ValueStartPointer, checked((int)ValueFullLength));
                 }
 
-                return this._root.Tree.Cache.ReadValue(this.LinkToValue, useCache,
+                return this._root.Tree.Cache.ReadValueCore(RecordPointer, useCache, ReadKind == ValueReadKind.ShortIterator,
                     out ValueStartPointer, out ValueFullLength);
             }
             

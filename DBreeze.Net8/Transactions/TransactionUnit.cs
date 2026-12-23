@@ -18,6 +18,17 @@ namespace DBreeze.Transactions
     /// </summary>
     internal class TransactionUnit:IDisposable
     {
+        // Set under _sync_transactions before removing this registration. A
+        // cached table can be used without visiting the coordinator again.
+        internal volatile bool Finishing;
+
+        internal void EnsureActive()
+        {
+            if (Finishing)
+                throw DBreeze.Exceptions.DBreezeException.Throw(
+                    DBreeze.Exceptions.DBreezeException.eDBreezeExceptions.TRANSACTION_DOESNT_EXIST);
+        }
+
         TransactionsCoordinator _transactionsCoordinator = null;
         /// <summary>
         /// Represents object which will be used by user, there we have all query methods, depending upon query we now if the table has to be locked or not.
@@ -58,7 +69,7 @@ namespace DBreeze.Transactions
         /// </summary>
         public int TransactionThreadId
         {
-            get { return this._transaction.ManagedThreadId; }
+            get { return this._transaction.OwnerThreadId; }
         }
 
         
@@ -73,11 +84,6 @@ namespace DBreeze.Transactions
         /// </summary>
         Dictionary<string, ITransactable> _transactionWriteTables;
 
-        /// <summary>
-        /// List of tables which are waiting for reservation for writing, we need it to predict deadlock situations.
-        /// </summary>
-        List<string> _transactionWriteTablesAwaitingReservation;
-
 
         public void Dispose()
         {
@@ -90,8 +96,8 @@ namespace DBreeze.Transactions
                 {
                     if (_transactionWriteTables != null)
                     {
-                        foreach (var tt in _transactionWriteTables.Where(r => r.Value != null))
-                            tt.Value.TransactionIsFinished(this._transaction.ManagedThreadId);
+                        foreach (var tt in _transactionWriteTables)
+                            tt.Value?.TransactionIsFinished(this._transaction.OwnerThreadId);
                     }
                 }
             }
@@ -110,7 +116,6 @@ namespace DBreeze.Transactions
             try
             {
                 _transactionWriteTables?.Clear();
-                _transactionWriteTablesAwaitingReservation?.Clear();
             }
             catch (System.Exception)
             {
@@ -121,60 +126,6 @@ namespace DBreeze.Transactions
                 _sync_transactionWriteTables.ExitWriteLock();
             }
         }
-
-        #region "Tables Awaiting "WRITE" reservation "
-
-        /// <summary>
-        /// Used by TransactionCoordinator.RegisterWriteTablesForTransaction
-        /// </summary>
-        /// <param name="tablesNames"></param>
-        public void AddTransactionWriteTablesAwaitingReservation(List<string> tablesNames)
-        {
-            _sync_transactionWriteTables.EnterWriteLock();
-            try
-            {
-                _transactionWriteTablesAwaitingReservation ??= new List<string>();
-                _transactionWriteTablesAwaitingReservation.AddRange(tablesNames.Except(_transactionWriteTablesAwaitingReservation));
-            }
-            catch (System.Exception)
-            {
-                //CASCADE
-                throw;
-            }
-            finally
-            {
-                _sync_transactionWriteTables.ExitWriteLock();
-            }
-        }
-
-        public void ClearTransactionWriteTablesAwaitingReservation(List<string> tablesNames)
-        {
-            _sync_transactionWriteTables.EnterWriteLock();
-            try
-            {
-                _transactionWriteTablesAwaitingReservation?.RemoveAll(r => tablesNames.Contains(r));
-            }
-            finally
-            {
-                _sync_transactionWriteTables.ExitWriteLock();
-            }
-        }
-
-        public List<string> GetTransactionWriteTablesAwaitingReservation()
-        {
-            _sync_transactionWriteTables.EnterReadLock();
-            try
-            {
-                return _transactionWriteTablesAwaitingReservation == null
-                    ? new List<string>()
-                    : new List<string>(_transactionWriteTablesAwaitingReservation);
-            }
-            finally
-            {
-                _sync_transactionWriteTables.ExitReadLock();
-            }
-        }
-        #endregion
 
         internal int transactionWriteTablesCount = 0;
         /// <summary>
@@ -217,30 +168,59 @@ namespace DBreeze.Transactions
         }
 
 
-        /// <summary>
-        /// Doesn't need pattern check
-        /// Returns all tables which took place in write operation for the current transaction
-        /// Without reserved as Text tables only which have real ITransactable inside
-        /// </summary>
-        /// <returns></returns>
-        public List<ITransactable> GetTransactionWriteTables()
+        // The name remains reserved until disposal. A later write can bind a fresh
+        // tree through AddTransactionWriteTable, just as after SynchronizeTables.
+        internal void DetachRestoreSource(string name, ITransactable source)
         {
+            _sync_transactionWriteTables.EnterWriteLock();
+            try
+            {
+                if (_transactionWriteTables.TryGetValue(name, out var table) && ReferenceEquals(table, source))
+                    _transactionWriteTables[name] = null;
+            }
+            finally
+            {
+                _sync_transactionWriteTables.ExitWriteLock();
+            }
+        }
+
+        // Keep the reservation order. A reserved name (including a consumed
+        // restore source) can have no tree. Only real trees participate.
+        internal void CaptureWriteTables(out ITransactable first, out List<ITransactable> multiple)
+        {
+            first = null;
+            multiple = null;
             _sync_transactionWriteTables.EnterReadLock();
             try
             {
-                return _transactionWriteTables == null
-                    ? new List<ITransactable>()
-                    : _transactionWriteTables.Where(r => r.Value != null).Select(r => r.Value).ToList();
-            }
-            catch (System.Exception)
-            {
-                throw;
+                if (_transactionWriteTables == null)
+                    return;
+
+                foreach (var entry in _transactionWriteTables)
+                {
+                    if (entry.Value == null)
+                        continue;
+                    if (first == null)
+                        first = entry.Value;
+                    else
+                    {
+                        multiple ??= new List<ITransactable> { first };
+                        multiple.Add(entry.Value);
+                    }
+                }
             }
             finally
             {
                 _sync_transactionWriteTables.ExitReadLock();
             }
+        }
 
+        public List<ITransactable> GetTransactionWriteTables()
+        {
+            CaptureWriteTables(out var first, out var multiple);
+            if (multiple != null)
+                return multiple;
+            return first == null ? new List<ITransactable>() : new List<ITransactable> { first };
         }
 
         /// <summary>
@@ -329,28 +309,37 @@ namespace DBreeze.Transactions
         //}
 
 
-        /// <summary>
-        /// Returns only table names for reservation
-        /// </summary>
-        /// <returns></returns>
-        public List<string> GetTransactionWriteTablesNames()
+        // Preserve the shorter-list-first traversal of TableNamesIntersect, including
+        // the argument order for equal counts. Only read the keys while holding the lock.
+        internal bool IntersectsReservedTables(List<string> requested, bool reservedFirstOnTie)
         {
             _sync_transactionWriteTables.EnterReadLock();
             try
             {
-                return _transactionWriteTables == null
-                    ? new List<string>()
-                    : _transactionWriteTables.Keys.ToList();
-            }
-            catch (System.Exception)
-            {
-                throw;
+                var reserved = _transactionWriteTables;
+                if (reserved == null || reserved.Count == 0)
+                    return false;
+
+                if (reserved.Count < requested.Count || (reservedFirstOnTie && reserved.Count == requested.Count))
+                {
+                    foreach (var table in reserved)
+                        foreach (string pattern in requested)
+                            if (DbUserTables.PatternsIntersect(table.Key, pattern))
+                                return true;
+                }
+                else
+                {
+                    foreach (string pattern in requested)
+                        foreach (var table in reserved)
+                            if (DbUserTables.PatternsIntersect(pattern, table.Key))
+                                return true;
+                }
+                return false;
             }
             finally
             {
                 _sync_transactionWriteTables.ExitReadLock();
             }
-
         }
 
 

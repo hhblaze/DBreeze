@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
+using DBreeze.Storage;
 using DBreeze.Utils;
 
 namespace DBreeze.LianaTrie
@@ -97,297 +98,96 @@ namespace DBreeze.LianaTrie
             KidsInNode.AddKidPointer(kid, ptr);
         }
 
-        //Trying to setup kid
-        /// <summary>
-        /// 
-        /// </summary>
-        /// <param name="kid"></param>
-        /// <param name="lastElementOfTheKey"></param>
-        /// <param name="fullKey"></param>
-        /// <param name="value"></param>
-        /// <param name="useExistingPointerToValue"></param>
-        /// <param name="WasUpdated">true means that value existed and was updated</param>
-        /// <param name="dontUpdateIfExists">When true - if value exists, we dont update it. If WasUpdated = true then we value exists, if false - we have inserted new one</param>
-        /// <returns></returns>
-        public LTrieSetupKidResult SetupKidWithValue(byte kid, bool lastElementOfTheKey, ref byte[] fullKey, ref byte[] value, bool useExistingPointerToValue,out bool WasUpdated,bool dontUpdateIfExists)
+        // default means descend. A split also carries the former leaf, which
+        // must be installed before the new key in the next generation.
+        internal readonly struct WriteStep
         {
-            //useExistingPointerToValue is used to move previously saved kid to the new place
-            bool wasToWrite = ToWrite;
-            ToWrite = true;
-            WasUpdated = false;
+            private readonly bool _written;
+            internal bool IterateFurther => !_written;
+            internal readonly byte[] KeyOldKid;
+            internal readonly byte[] ValPtrOldKid;
+            internal readonly byte[] ValueLink;
 
-            LTrieSetupKidResult res = new LTrieSetupKidResult();
-           
-
-            byte[] ptr = null;
-            LTrieKid lKid = null;
-
-            bool tryToOverWrite = true;
-
-            if (lastElementOfTheKey)
+            internal WriteStep(byte[] link)
             {
-                //We must setup Kid value
-                if (!useExistingPointerToValue)     //Hack for oldKid link replacement
-                {
-                    //Here we also can decide if kid existed, probably we could overwrite it (in total 3 places also in the bottom)                  
-                    lKid = KidsInNode.GetKidValue();
-                    
-                    if (!lKid.Exists)
-                    {
-                        tryToOverWrite = false;
-                        this._root.RecordsCount++;
-                    }
-
-                    WasUpdated = tryToOverWrite;
-
-                    if (WasUpdated && dontUpdateIfExists)
-                    {
-                        //Value exists, but we don't want to update it
-                        ToWrite = wasToWrite;
-                        ptr = lKid.Ptr;
-                    }
-                    else
-                    {
-                        ptr = this.WriteKidValue(ref fullKey, ref value, tryToOverWrite, lKid.Ptr);
-                    }
-                }
-                else
-                    ptr = value;
-
-                if (WasUpdated && dontUpdateIfExists)
-                {
-                    //Value exists, but we don't want to update it
-                }
-                else
-                {
-                    KidsInNode.AddKid(256, ptr);
-                }
-
-                res.ValueLink = ptr;
-                res.IterateFurther = false;
-                return res;
+                ValueLink = link;
+                _written = true;
             }
-            else
+
+            internal WriteStep(byte[] oldKey, byte[] oldPointer)
             {
-                //If element is not the last one
-                //we have to check if its kid place already resides with some other value, if yes then we have to move further.
-                //And also probably move further the element who resides its place.
-                //finding empty slot for our value(s). If place is empty then we save our element.
-
-                if (KidsInNode.ContainsKid(kid))
-                {
-                    //When we Setup Old Kid we should never come here
-
-                    lKid = KidsInNode.GetKid(kid);
-
-                    if (!lKid.LinkToNode)
-                    {
-                        //Here we have link to the value
-                                               
-                       
-                        ptr = this._root.Tree.Cache.ReadKey(false, lKid.Ptr);
-                        
-
-                        if (fullKey._ByteArrayEquals(ptr))
-                        {
-                            //Insert key equals to storedKey, it means - UPDATE
-
-                            //We write for now always on the new place value and update reference
-                            WasUpdated = true;
-
-                            if (dontUpdateIfExists)
-                            {
-                                ToWrite = wasToWrite;
-                                ptr = lKid.Ptr;
-                            }
-                            else
-                            {
-                                ptr = this.WriteKidValue(ref fullKey, ref value, true, lKid.Ptr);
-
-                                KidsInNode.AddKid(kid, ptr);
-                            }
-
-                            res.ValueLink = ptr;
-                            res.IterateFurther = false;
-                            return res;
-                        }
-                        else
-                        {
-                            //Remembering old Key
-                            res.KeyOldKid = ptr;
-                            //Remembering old link
-                            res.ValPtrOldKid = KidsInNode.ReplaceValueLinkOnKidLink(kid);
-                        }
-
-                    }
-
-                    
-                    res.IterateFurther = true;
-                    return res;
-                }
-                else
-                {
-                    //Just save this one
-                    if (!useExistingPointerToValue)
-                    {
-                        //Here we also can decide if kid existed, probably we could overwrite it (2 places also check up there)
-                        lKid = KidsInNode.GetKid(kid);
-
-                        if (!lKid.Exists)
-                        {
-                            tryToOverWrite = false;
-                            this._root.RecordsCount++;
-                        }
-
-                        WasUpdated = tryToOverWrite;
-
-                        if (WasUpdated && dontUpdateIfExists)
-                        {
-                            //Value exists, but we don't want to update it
-                            ToWrite = wasToWrite;
-                            ptr = lKid.Ptr;
-                        }
-                        else
-                        {
-                            ptr = this.WriteKidValue(ref fullKey, ref value, tryToOverWrite, lKid.Ptr);
-                        }
-                    }
-                    else
-                        ptr = value;       //Hack for oldKid link replacement
-
-                    if (WasUpdated && dontUpdateIfExists)
-                    {
-                        //Value exists, but we don't want to update it
-                    }
-                    else
-                    {
-                        KidsInNode.AddKid(kid, ptr);
-                    }
-                    res.ValueLink = ptr;
-                    res.IterateFurther = false;
-                    return res;
-                }
+                KeyOldKid = oldKey;
+                ValPtrOldKid = oldPointer;
             }
         }
 
-
-        public LTrieSetupKidResult SetupKidWithValuePartially(byte kid, bool lastElementOfTheKey, ref byte[] fullKey, ref byte[] value, bool useExistingPointerToValue, uint startIndex, out long valueStartPtr, out bool WasUpdated)
+        private bool TryGetWriteSlot(int slot, byte[] key, out byte[] pointer, out WriteStep next)
         {
-            //useExistingPointerToValue is used to move previously saved kid to the new place
+            next = default;
+            if (KidsInNode.IsBranch(slot, out pointer))
+                return false;
+            if (pointer == null || slot == 256)
+                return true;
+
+            byte[] oldKey = _root.Tree.Cache.ReadKey(false, pointer);
+            if (key._ByteArrayEquals(oldKey))
+                return true;
+
+            next = new WriteStep(oldKey, KidsInNode.ReplaceValueLinkOnKidLink(slot));
+            return false;
+        }
+
+        internal WriteStep SetupKidWithValue(byte kid, bool lastElementOfTheKey,
+            ref byte[] fullKey, ref byte[] value, bool useExistingPointerToValue,
+            out bool WasUpdated, bool dontUpdateIfExists)
+        {
+            bool wasToWrite = ToWrite;
             ToWrite = true;
             WasUpdated = false;
+            int slot = lastElementOfTheKey ? 256 : kid;
+            if (!TryGetWriteSlot(slot, fullKey, out byte[] ptr, out var next))
+                return next;
 
-            LTrieSetupKidResult res = new LTrieSetupKidResult();
-          
-
-            byte[] ptr = null;
-            LTrieKid lKid = null;
-
-            bool tryToOverWrite = true;
-
-            if (lastElementOfTheKey)
-            {
-                //We must setup Kid value
-                if (!useExistingPointerToValue)     //Hack for oldKid link replacement
-                {
-                    //Here we also can decide if kid existed, probably we could overwrite it (in total 3 places also in the bottom)                  
-                    lKid = KidsInNode.GetKidValue();
-
-                    if (!lKid.Exists)
-                    {
-                        tryToOverWrite = false;
-                        this._root.RecordsCount++;
-                    }
-
-                    WasUpdated = tryToOverWrite;
-                    ptr = this.WriteKidValuePartially(ref fullKey, ref value, tryToOverWrite, lKid.Ptr, startIndex, out valueStartPtr);
-                }
-                else
-                {
-                    valueStartPtr = -1;
-                    ptr = value;
-                }
-
-                KidsInNode.AddKid(256, ptr);
-                res.ValueLink = ptr;
-                res.IterateFurther = false;
-                return res;
-            }
+            if (useExistingPointerToValue)
+                ptr = value;
             else
             {
-               
-
-                if (KidsInNode.ContainsKid(kid))
+                WasUpdated = ptr != null;
+                if (WasUpdated && dontUpdateIfExists)
                 {
-                    //When we Setup Old Kid we should never come here
-
-                    lKid = KidsInNode.GetKid(kid);
-
-                    if (!lKid.LinkToNode)
-                    {
-                        //Here we have link to the value
-
-                        //We will check here if it's the same key
-               
-                        ptr = this._root.Tree.Cache.ReadKey(false, lKid.Ptr);
-               
-
-                        if (fullKey._ByteArrayEquals(ptr))
-                        {
-                            //Insert key equals to storedKey, it means - UPDATE
-
-                            //We write for now always on the new place value and update reference
-                            WasUpdated = true;
-                            ptr = this.WriteKidValuePartially(ref fullKey, ref value, true, lKid.Ptr, startIndex, out valueStartPtr);
-
-                            KidsInNode.AddKid(kid, ptr);
-                            res.ValueLink = ptr;
-                            res.IterateFurther = false;
-                            return res;
-                        }
-                        else
-                        {
-                            //Remembering old Key
-                            res.KeyOldKid = ptr;
-                            //Remembering old link
-                            res.ValPtrOldKid = KidsInNode.ReplaceValueLinkOnKidLink(kid);
-                        }
-
-                    }
-
-                    valueStartPtr = -1;
-                    res.IterateFurther = true;
-                    return res;
+                    ToWrite = wasToWrite;
+                    return new WriteStep(ptr);
                 }
-                else
-                {
-                    //Just save this one
-                    if (!useExistingPointerToValue)
-                    {
-                        //Here we also can decide if kid existed, probably we could overwrite it (2 places also check up there)
-                        lKid = KidsInNode.GetKid(kid);
-
-                        if (!lKid.Exists)
-                        {
-                            tryToOverWrite = false;
-                            this._root.RecordsCount++;
-                        }
-
-                        WasUpdated = tryToOverWrite;
-                        ptr = this.WriteKidValuePartially(ref fullKey, ref value, tryToOverWrite, lKid.Ptr, startIndex, out valueStartPtr);
-                    }
-                    else
-                    {
-                        valueStartPtr = -1;
-                        ptr = value;       //Hack for oldKid link replacement
-                    }
-
-                    KidsInNode.AddKid(kid, ptr);
-                    res.ValueLink = ptr;
-                    res.IterateFurther = false;                    
-                    return res;
-                }
+                if (!WasUpdated)
+                    _root.RecordsCount++;
+                ptr = WriteKidValue(ref fullKey, ref value, WasUpdated, ptr);
             }
+            KidsInNode.AddKid(slot, ptr);
+            return new WriteStep(ptr);
+        }
+
+        internal WriteStep SetupKidWithValuePartially(byte kid, bool lastElementOfTheKey,
+            ref byte[] fullKey, ref byte[] value, bool useExistingPointerToValue,
+            uint startIndex, out long valueStartPtr, out bool WasUpdated)
+        {
+            ToWrite = true;
+            WasUpdated = false;
+            valueStartPtr = -1;
+            int slot = lastElementOfTheKey ? 256 : kid;
+            if (!TryGetWriteSlot(slot, fullKey, out byte[] ptr, out var next))
+                return next;
+
+            if (useExistingPointerToValue)
+                ptr = value;
+            else
+            {
+                WasUpdated = ptr != null;
+                if (!WasUpdated)
+                    _root.RecordsCount++;
+                ptr = WriteKidValuePartially(fullKey, value, ptr, checked((int)startIndex), out valueStartPtr);
+            }
+            KidsInNode.AddKid(slot, ptr);
+            return new WriteStep(ptr);
         }
 
         public void RemoveAllKids()
@@ -652,473 +452,74 @@ namespace DBreeze.LianaTrie
         }
 
 
-        /// <summary>
-        /// Returns pointer to the newly stored value
-        /// </summary>
-        /// <param name="ptr"></param>
-        /// <param name="value"></param>
-        /// <param name="fullKey"></param>
-        /// <param name="startIndex">from which point we should overwrite value</param>
-        /// <returns></returns>
-        private byte[] TryOverWriteValuePartially(byte[] ptr, ref byte[] value, ref byte[] fullKey, uint startIndex, out long valueStartPtr)
+        // A partial update never shrinks the value. Only a change of layout, a
+        // change of length or a forced relocation requires rebuilding the record.
+        private byte[] WriteKidValuePartially(byte[] key, byte[] patch, byte[] pointer,
+            int start, out long valueStartPtr)
         {
-            //valueStartPtr = -1;
-            byte[] btFullValueStart = null;
+            var tree = _root.Tree;
+            int end = checked(start + patch.Length);
+            int length = end;
+            int headerSize = 7;
+            int reserved = 0;
+            int keep = 0;
+            long oldStart = 0;
+            bool reuse = false;
 
-            //Where ptr is a pointer to the stored value
-
-            //Changing format:
-            //1 byte - ValueWriteProtocol identification (0 - without FULL reserved size[used after first insert], 1 - with extra reservation space), 
-            //FullKeyLen (2 bytes), FullValueLen (4 bytes),[Reservation Length] ,FullKey,FullValue            
-            //1 + 2 + 4 + 4 + 100 = 111
-            int initRead = 111; //Where 100 is standard max size of the key in case of words (even 50 must be enough), in case of sentences can be much longer, probably we can setup it later
-
-            long lPtr = (long)ptr.DynamicLength_To_UInt64_BigEndian();
-            //long lPtr = (long)ptr.EnlargeByteArray_BigEndian(8).To_UInt64_BigEndian();
-
-            byte[] data = this._root.Tree.Storage.Table_Read(false,lPtr, initRead);
-            byte protocol = data[0];
-            ushort keySize = 0;
-            int valueSize = 0;
-            int totalReservedSize = 0;
-
-            byte[] btKeySize = new byte[] { data[1], data[2] };
-            byte[] btValueSize = new byte[] { data[3], data[4], data[5], data[6] };
-            byte[] btTotalReservedSize = null;
-
-            keySize = btKeySize.To_UInt16_BigEndian();
-
-            /*NULL SUPPORT*/
-            //Getting old written value info
-            //valueSize = (int)btValueSize.To_UInt32_BigEndian();
-            if ((data[3] & 0x80) > 0)
+            if (pointer != null)
             {
-                //NULL
-                valueSize = 0;
+                long address = checked((long)pointer.DynamicLength_To_UInt64_BigEndian());
+                var storage = tree.Storage;
+                byte[] prefix = storage.Table_Read(false, address, 11);
+                var old = new ValueRecordHeader(prefix);
+                oldStart = checked(address + old.Size + old.KeySize);
+                length = Math.Max(old.ValueSize, end);
+                reserved = old.Size == 11 ? BinaryPrimitives.ReadInt32BigEndian(prefix.AsSpan(7)) : old.ValueSize;
+                reuse = tree.OverWriteIsAllowed && length <= reserved;
+                headerSize = reuse ? old.Size : 11;
+
+                if (reuse && !old.IsNull && length == old.ValueSize)
+                {
+                    // The public StorageLayer snapshots caller-owned bytes and
+                    // journals the affected range. A custom store still receives
+                    // a complete, privately owned record as before.
+                    IStorage master = storage is NestedTableStorage nested ? nested.MasterStorage : storage;
+                    if (master.GetType() == typeof(StorageLayer))
+                    {
+                        if (patch.Length != 0)
+                            master.Table_WriteByOffset(checked(oldStart + start), patch);
+                        valueStartPtr = oldStart;
+                        return pointer;
+                    }
+                }
+
+                // Preserve both sides when relocating an interior patch. A
+                // suffix replacement only needs the part preceding the patch.
+                keep = end < old.ValueSize ? old.ValueSize : Math.Min(start, old.ValueSize);
             }
+
+            // New records use protocol 0. Relocated records use protocol 1.
+            // A fresh zeroed array also clears any gap after the old value.
+            int offset = headerSize + key.Length;
+            byte[] data = new byte[checked(offset + length)];
+            data[0] = (byte)(headerSize == 7 ? 0 : 1);
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(1), (ushort)key.Length);
+            BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(3), length);
+            if (headerSize == 11)
+                BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(7), reuse ? reserved : length);
+            key.CopyTo(data.AsSpan(headerSize));
+            if (keep != 0)
+                tree.Storage.Table_Read(false, oldStart, keep).AsSpan(0, keep).CopyTo(data.AsSpan(offset));
+            patch.CopyTo(data.AsSpan(offset + start));
+
+            if (reuse)
+                tree.Cache.ValueWritingOver(pointer, data);
             else
-            {
-                valueSize = (int)btValueSize.To_UInt32_BigEndian();
-            }
-            //Getting new value info
-            //uint newValueLength = 2147483648; //NULL first bit is 1 from 4 bytes
-            uint newValueRealLength = 0;
+                pointer = tree.Cache.ValueWritingEnd(ref data, pointer);
 
-            if (value != null)
-            {
-                //then 
-                //newValueLength = (uint)value.Length;
-                //newValueRealLength = (uint)value.Length;
-
-                newValueRealLength = (uint)valueSize;
-
-                if ((startIndex + value.Length) > valueSize)
-                {
-                    newValueRealLength = (uint)(startIndex + value.Length);
-                }
-            }
-
-
-            /**************/
-
-            switch (protocol)
-            {
-                case 0:
-                    //We don't have reservation identifiers, it happens after first insert into the new place                   
-                    break;
-                case 1:
-                    btTotalReservedSize = new byte[] { data[7], data[8], data[9], data[10] };
-                    totalReservedSize = (int)btTotalReservedSize.To_UInt32_BigEndian();
-                    break;
-            }
-
-            byte[] newData = null;
-
-            //long rollBackFileDataPointer = 0;
-            byte[] oldData = null;
-
-            byte[] oldValue = null;
-            byte[] newValue = null;
-
-            if (totalReservedSize > 0)
-            {
-                //Protocol 1
-
-                //We are checking if current value can placed over existing value
-
-                /*NULL SUPPORT*/
-                //if ((newValueRealLength + (int)startIndex) <= totalReservedSize)                              
-                if (newValueRealLength <= totalReservedSize)                              
-                {
-                    //OVERWRITE, LEAVING PROTOCOL 1
-                    //btValueSize = value.Length.To_4_bytes_array_BigEndian();
-
-                    /*FORMING NEW DATA*/
-                    //For now we have to read the full value and copy into it our value
-                    //Reading full 
-                    /******************/
-
-                    //newData =
-                    //    new byte[] { 1 }.ConcatMany(
-                    //        btKeySize,
-                    //        btValueSize,
-                    //        btTotalReservedSize,
-                    //        fullKey,
-                    //        value
-                    //    );
-
-                    //!!!!!!!!!!!!!!!!!   ROLLBACK and READ THREADS
-                    //Checking if old data already in memory, if not re-read PROTOCOL 1 here
-                    if (data.Length >= (11 + totalReservedSize + keySize))
-                    {
-                        oldData = data.Substring(0, 11 + totalReservedSize + keySize);
-
-                        oldValue = data.Substring(11 + keySize, valueSize); 
-                    }
-                    else
-                    {
-                        oldData = this._root.Tree.Storage.Table_Read(false, lPtr, 11 + totalReservedSize + keySize);
-
-                        oldValue = oldData.Substring(11 + keySize, valueSize); 
-                    }
-
-
-                    /*FORMING NEW DATA*/
-                    //For now we have to read the full value and copy into it our value
-                    /*NULL SUPPORT*/
-                    //newValue = oldValue.CopyInsideArrayCanGrow((int)startIndex, value);
-                    newValue = oldValue.CopyInsideArrayCanGrow((int)startIndex, ((value == null) ? new byte[0] : value));
-                    /**************/
-
-                    btValueSize = ((uint)newValue.Length).To_4_bytes_array_BigEndian();
-                    
-                    newData =
-                       new byte[] { 1 }.ConcatMany(
-                           btKeySize,
-                           btValueSize,
-                           btTotalReservedSize,
-                           fullKey,
-                           newValue
-                   );
-
-                    //rollBackFileDataPointer = this._root.Tree.RollerBack.WriteRollBackData(1, ptr, ref oldData);
-                    //this._root.Tree.Cache.AddPointerToTheValueInRollBackFile(ptr, rollBackFileDataPointer);
-                    /////////////////////////////////////////////////
-
-                    //this._root.Tree.Storage.WriteByOffset(ptr,newData);
-
-                    this._root.Tree.Cache.ValueWritingOver(ptr, ref oldData, ref newData, ref fullKey);
-
-                    valueStartPtr = (long)ptr.DynamicLength_To_UInt64_BigEndian() + 11 + fullKey.Length;
-
-                    return ptr;
-                }
-                else
-                {
-                    //NO OVERWRITE, CREATE NEW PROTOCOL 1
-                    if (data.Length >= (11 + totalReservedSize + keySize))
-                    {
-                        //no need to make this operation here
-                        //oldData = data.Substring(0, 11 + totalReservedSize + keySize);
-
-                        oldValue = data.Substring(11 + keySize, valueSize); 
-                    }
-                    else
-                    {
-                        oldData = this._root.Tree.Storage.Table_Read(false, lPtr, 11 + totalReservedSize + keySize);
-
-                        oldValue = oldData.Substring(11 + keySize, valueSize);
-                    }
-
-
-                    /*FORMING NEW DATA*/
-                    //For now we have to read the full value and copy into it our value
-                    /*NULL SUPPORT*/
-                    //newValue = oldValue.CopyInsideArrayCanGrow((int)startIndex, value);
-                    newValue = oldValue.CopyInsideArrayCanGrow((int)startIndex, ((value == null) ? new byte[0] : value));
-                    /**************/
-
-                    btValueSize = ((uint)newValue.Length).To_4_bytes_array_BigEndian();
-
-                    btTotalReservedSize = btValueSize;
-
-                    newData =
-                        new byte[] { 1 }.ConcatMany(
-                            btKeySize,
-                            btValueSize,
-                            btTotalReservedSize,
-                            fullKey,
-                            newValue
-                        );
-
-                    //return this._root.Tree.Storage.WriteToTheEnd(newData);
-                    btFullValueStart = this._root.Tree.Cache.ValueWritingEnd(ref newData, ptr);
-
-                    valueStartPtr = (long)btFullValueStart.DynamicLength_To_UInt64_BigEndian() + 11 + fullKey.Length;
-
-                    return btFullValueStart;
-
-                }
-            }
-            else
-            {
-                //Protocol 0 (after first insert)
-                /*NULL SUPPORT*/
-                //if ((newValueRealLength + (int)startIndex) == valueSize)
-                if (newValueRealLength == valueSize)
-                {
-                    //new value resides the same space as previous we save it on top leaving protocol 0
-
-                    //OVERWRITE, LEAVING PROTOCOL 0
-
-                    //newData =
-                    //    new byte[] { 0 }.ConcatMany(
-                    //        btKeySize,
-                    //        btValueSize,
-                    //        fullKey,
-                    //        value
-                    //    );
-
-                    //!!!!!!!!!!!!!!!!!   ROLLBACK and READ THREADS
-                    //Checking if old data already in memory, if not re-read PROTOCOL 1 here
-                    if (data.Length >= (7 + keySize + valueSize))
-                    {
-                        oldData = data.Substring(0, 7 + keySize + valueSize);
-
-                        oldValue = data.Substring(7 + keySize, valueSize); 
-                    }
-                    else
-                    {
-                        oldData = this._root.Tree.Storage.Table_Read(false, lPtr, 7 + keySize + valueSize);
-
-                        oldValue = oldData.Substring(7 + keySize, valueSize); 
-                    }
-
-
-                    /*FORMING NEW DATA*/
-                    //For now we have to read the full value and copy into it our value
-                    /*NULL SUPPORT*/
-                    //newValue = oldValue.CopyInsideArrayCanGrow((int)startIndex, value);
-                    newValue = oldValue.CopyInsideArrayCanGrow((int)startIndex, ((value == null) ? new byte[0] : value));                    
-                    /**************/
-
-                    btValueSize = ((uint)newValue.Length).To_4_bytes_array_BigEndian();
-
-                    newData =
-                       new byte[] { 0 }.ConcatMany(
-                           btKeySize,
-                           btValueSize,                      
-                           fullKey,
-                           newValue
-                   );
-
-                    //rollBackFileDataPointer = this._root.Tree.RollerBack.WriteRollBackData(1, ptr, ref oldData);
-                    //this._root.Tree.Cache.AddPointerToTheValueInRollBackFile(ptr, rollBackFileDataPointer);
-                    /////////////////////////////////////////////////
-
-                    //this._root.Tree.Storage.WriteByOffset(ptr, newData);
-
-                    this._root.Tree.Cache.ValueWritingOver(ptr, ref oldData, ref newData, ref fullKey);
-
-                    valueStartPtr = (long)ptr.DynamicLength_To_UInt64_BigEndian() + 7 + fullKey.Length;
-
-                    return ptr;
-                }
-                ///*NULL SUPPORT*/
-                //else if ((newValueRealLength + 4 + (int)startIndex) <= valueSize)
-                //{
-                //    //we can change protocol to 1, staying with this update on the same place
-
-                //    //OVERWRITE CHANGING PROTOCOL TO 1
-                //    btTotalReservedSize = ((uint)(valueSize - 4)).To_4_bytes_array_BigEndian();
-
-
-
-                //    //btValueSize = value.Length.To_4_bytes_array_BigEndian();
-
-                //    //newData =
-                //    //    new byte[] { 1 }.ConcatMany(
-                //    //        btKeySize,
-                //    //        btValueSize,
-                //    //        btTotalReservedSize,
-                //    //        fullKey,
-                //    //        value
-                //    //    );
-
-                //    //!!!!!!!!!!!!!!!!!   ROLLBACK and READ THREADS
-                //    //Checking if old data already in memory, if not re-read PROTOCOL 1 here
-                //    if (data.Length >= (7 + keySize + valueSize))
-                //    {
-                //        oldData = data.Substring(0, 7 + keySize + valueSize);
-
-                //        oldValue = data.Substring(7 + keySize, valueSize); 
-                //    }
-                //    else
-                //    {
-                //        oldData = this._root.Tree.Storage.Read(lPtr, 7 + keySize + valueSize);
-
-                //        oldValue = oldData.Substring(7 + keySize, valueSize);
-                //    }
-
-
-                //    /*FORMING NEW DATA*/
-                //    //For now we have to read the full value and copy into it our value
-                //    /*NULL SUPPORT*/
-                //    //newValue = oldValue.CopyInsideArrayCanGrow((int)startIndex, value);
-                //    newValue = oldValue.CopyInsideArrayCanGrow((int)startIndex, ((value == null) ? new byte[0] : value));
-                //    /**************/
-                     
-
-                //    btValueSize = ((uint)newValue.Length).To_4_bytes_array_BigEndian();
-
-                //    newData =
-                //       new byte[] { 1 }.ConcatMany(
-                //           btKeySize,
-                //           btValueSize,
-                //           btTotalReservedSize,
-                //           fullKey,
-                //           newValue
-                //   );
-
-
-                //    //rollBackFileDataPointer = this._root.Tree.RollerBack.WriteRollBackData(1, ptr, ref oldData);
-                //    //this._root.Tree.Cache.AddPointerToTheValueInRollBackFile(ptr, rollBackFileDataPointer);
-                //    /////////////////////////////////////////////////
-
-                //    //this._root.Tree.Storage.WriteByOffset(ptr, newData);
-
-                //    this._root.Tree.Cache.ValueWritingOver(ptr, ref oldData, ref newData, ref fullKey);
-
-                //    valueStartPtr = (long)ptr.DynamicLength_To_UInt64_BigEndian() + 11 + fullKey.Length;
-
-                //    return ptr;
-                //}
-                else
-                {
-                    //NO OVERWRITE, CREATE NEW PROTOCOL 1
-
-                    if (data.Length >= (7 + keySize + valueSize))
-                    {
-                        //no need to do this operation here, we don't store oldData
-                        //oldData = data.Substring(0, 7 + keySize + valueSize);
-
-                        oldValue = data.Substring(7 + keySize, valueSize); 
-                    }
-                    else
-                    {
-                        oldData = this._root.Tree.Storage.Table_Read(false, lPtr, 7 + keySize + valueSize);
-
-                        oldValue = oldData.Substring(7 + keySize, valueSize);
-                    }
-
-
-                    /*FORMING NEW DATA*/
-                    //For now we have to read the full value and copy into it our value
-                    /*NULL SUPPORT*/
-                    //newValue = oldValue.CopyInsideArrayCanGrow((int)startIndex, value);
-                    newValue = oldValue.CopyInsideArrayCanGrow((int)startIndex, ((value == null) ? new byte[0] : value));
-                    /**************/
-
-                    btValueSize = ((uint)newValue.Length).To_4_bytes_array_BigEndian();
-                    btTotalReservedSize = btValueSize;
-
-                    newData =
-                       new byte[] { 1 }.ConcatMany(
-                           btKeySize,
-                           btValueSize,
-                           btTotalReservedSize,
-                           fullKey,                       
-                           newValue
-                   );
-
-                    //btValueSize = value.Length.To_4_bytes_array_BigEndian();
-                    //btTotalReservedSize = btValueSize;
-
-                    //newData =
-                    //    new byte[] { 1 }.ConcatMany(
-                    //        btKeySize,
-                    //        btValueSize,
-                    //        btTotalReservedSize,
-                    //        fullKey,
-                    //        value
-                    //    );
-
-                    //return this._root.Tree.Storage.WriteToTheEnd(newData);
-
-                    btFullValueStart = this._root.Tree.Cache.ValueWritingEnd(ref newData, ptr);
-
-                    valueStartPtr = (long)btFullValueStart.DynamicLength_To_UInt64_BigEndian() + 11 + fullKey.Length;
-
-                    return btFullValueStart;
-                }
-
-            }
+            valueStartPtr = checked((long)pointer.DynamicLength_To_UInt64_BigEndian() + offset);
+            return pointer;
         }
-
-
-        private byte[] WriteKidValuePartially(ref byte[] fullKey, ref byte[] value, bool tryToOverwrite, byte[] overWritePointer, uint startIndex, out long valueStartPtr)
-        {
-            //valueStartPtr is a ptr to the start of the value (after protocol, keyLenValLen and FullKey)
-            
-
-            /*NULL SUPPORT*/
-            //if (value == null)
-            //    value = new byte[0];
-            /***************/
-
-            //!!!!!!!!!!!!!!!!!  OverWriteIsAllowed will not work good for InsertPart, so best way act here in common way. 
-            //!!!!!!!!!!!!!!!!!  Who needs speed must use SelectFullValue->CopyInside->InsertFullValue 
-            //if (!_root.Tree.OverWriteIsAllowed)
-            //    tryToOverwrite = false;
-
-
-            //Console.WriteLine("Writing Key {0} value", fullKey.ToBytesString(""));
-            if (tryToOverwrite)
-            {
-                //Console.WriteLine("OVERWRITING");
-
-                //trying to get value size
-                return TryOverWriteValuePartially(overWritePointer, ref value, ref fullKey, startIndex, out valueStartPtr);
-            }
-
-            //Changing format:
-            //1 byte protocol,FullKeyLen (2 bytes), FullValueLen (4 bytes),[4 bytes reeserved space if protocol 1, if 0 nothing],FullKey,FullValue
-
-            //reserving empty space
-            /*NULL SUPPORT*/
-            //byte[] oldData = new byte[value.Length + (int)startIndex];
-            //byte[] newValue = oldData.CopyInsideArrayCanGrow((int)startIndex, value);
-
-            byte[] oldData = new byte[((value == null) ? 0 : value.Length) + (int)startIndex];
-            byte[] newValue = oldData.CopyInsideArrayCanGrow((int)startIndex, value);
-
-
-            /***************/
-
-            //writing as protocol 0
-            byte[] data =
-                new byte[] { 0 }
-                .ConcatMany(
-                    ((ushort)fullKey.Length).To_2_bytes_array_BigEndian(),
-                    /*NULL SUPPORT*/
-                    ((uint)(((value == null) ? 0 : value.Length) + (int)startIndex)).To_4_bytes_array_BigEndian(),
-                    /***************/
-                    fullKey,
-                    newValue
-                );
-
-            byte[] btFullValueStart = this._root.Tree.Cache.ValueWritingEnd(ref data,null);
-
-
-            valueStartPtr = (long)btFullValueStart.DynamicLength_To_UInt64_BigEndian() + 7 + fullKey.Length;
-
-            return btFullValueStart;
-
-            //return this._root.Tree.Storage.WriteToTheEnd(data);
-
-
-        }
-
 
         /// <summary>
         /// Returns pointer to the newly stored value
@@ -1368,58 +769,25 @@ namespace DBreeze.LianaTrie
 
         private byte[] WriteKidValue(ref byte[] fullKey, ref byte[] value, bool tryToOverwrite, byte[] overWritePointer)
         {
-            //Here value alread of normalized size Int32.MaxValue
-
-            /*NULL SUPPORT*/
-            //if (value == null)
-            //    value = new byte[0];
-            /***************/
-
-            if (!_root.Tree.OverWriteIsAllowed)
-                tryToOverwrite = false;
-
-            //Console.WriteLine("Writing Key {0} value", fullKey.ToBytesString(""));
-            if (tryToOverwrite)
-            {
-                //Console.WriteLine("OVERWRITING");
-
-                //trying to get value size
+            if (tryToOverwrite && _root.Tree.OverWriteIsAllowed)
                 return TryOverWriteValue(overWritePointer, ref value, ref fullKey);
-            }            
 
-            //Changing format:
-            //1 byte protocol,FullKeyLen (2 bytes), FullValueLen (4 bytes),[4 bytes reeserved space if protocol 1, if 0 nothing],FullKey,FullValue
+            // Protocol 0: a two-byte key length and a four-byte value length.
+            // The high bit distinguishes null from an empty value.
+            Span<byte> header = stackalloc byte[7];
+            header[0] = 0;
+            BinaryPrimitives.WriteUInt16BigEndian(header.Slice(1), (ushort)fullKey.Length);
+            BinaryPrimitives.WriteUInt32BigEndian(header.Slice(3), value == null ? 0x80000000u : (uint)value.Length);
+            if (_root.Tree.Storage is DBreeze.Storage.StorageLayer { MemoryForAppend: { } memory })
+                return memory.Append(header, fullKey, value);
 
-            /*Adding NULL support*/
-            uint valueLength = 2147483648; //NULL first bit is 1 from 4 bytes
+            byte[] data = GC.AllocateUninitializedArray<byte>(checked(7 + fullKey.Length + (value?.Length ?? 0)));
+            header.CopyTo(data);
+            fullKey.CopyTo(data.AsSpan(7));
+            value.AsSpan().CopyTo(data.AsSpan(7 + fullKey.Length));
 
-            if (value != null)
-            {
-                //then 
-                valueLength = (uint)value.Length;
-            }
-            /*********************/
-
-            byte[] data =
-                new byte[] {0}
-                .ConcatMany(
-                    ((ushort)fullKey.Length).To_2_bytes_array_BigEndian(),
-                     /*NULL SUPPORT*/
-                    //((uint)value.Length).To_4_bytes_array_BigEndian(),
-                    valueLength.To_4_bytes_array_BigEndian(),
-                    /***************/
-                    fullKey,
-                    value
-                );
-
-            return this._root.Tree.Cache.ValueWritingEnd(ref data, null);
-
-            //return this._root.Tree.Storage.WriteToTheEnd(data);
-
-
+            return _root.Tree.Cache.ValueWritingEnd(ref data, null);
         }
-
-
 
         public void WriteSelf()
         {

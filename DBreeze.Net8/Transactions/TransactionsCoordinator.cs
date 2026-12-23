@@ -20,11 +20,24 @@ namespace DBreeze.Transactions
     {
         DbReaderWriterLock _sync_transactions = new DbReaderWriterLock();
         /// <summary>
-        /// Dictionary of all active transactions. Key is ManagedThreadId
+        /// Active transactions indexed by their original thread id.
         /// </summary>
         Dictionary<int, TransactionUnit> _transactions = new Dictionary<int, TransactionUnit>();
 
         internal DBreezeEngine _engine = null;
+
+        internal bool HasCurrentTransaction()
+        {
+            _sync_transactions.EnterReadLock();
+            try
+            {
+                return _transactions.ContainsKey(Environment.CurrentManagedThreadId);
+            }
+            finally
+            {
+                _sync_transactions.ExitReadLock();
+            }
+        }
 
         public TransactionsCoordinator(DBreezeEngine engine)
         {
@@ -58,19 +71,7 @@ namespace DBreeze.Transactions
             //Transaction must have 2 classes one class is for the user, with appropriate methods, second for technical purposes TransactionDetails, where we store different transaction information
             //both classes must be bound into one class TransactionUnit
 
-            int transactionThreadId = Environment.CurrentManagedThreadId;
-            bool existingTransaction = false;
-            _sync_transactions.EnterReadLock();
-            try
-            {
-                existingTransaction = this._transactions.ContainsKey(transactionThreadId);
-            }
-            finally
-            {
-                _sync_transactions.ExitReadLock();
-            }
-
-            if (existingTransaction)
+            if (HasCurrentTransaction())
                 throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTION_NESTED_NOT_ALLOWED);
 
             // Reject nesting before construction: a locked transaction could wait on its own lock.
@@ -152,71 +153,59 @@ namespace DBreeze.Transactions
         //    return transactionUnit.Transaction;
         //}
 
-        /// <summary>
-        /// 
-        /// </summary>
-        /// <param name="transactionThreadId"></param>
-        /// <returns></returns>
-        private TransactionUnit GetTransactionUnit(int transactionThreadId)
+        // The thread id indexes reservations and waiters. It can already name
+        // a successor when a previous transaction reaches its finally block.
+        public void UnregisterTransaction(TransactionUnit unit)
         {
-            TransactionUnit transactionUnit = null;
-
-            _sync_transactions.EnterReadLock();
-            try
-            {
-                this._transactions.TryGetValue(transactionThreadId, out transactionUnit);
-            }
-            catch (System.Exception)
-            {
-                throw;
-            }
-            finally
-            {
-                _sync_transactions.ExitReadLock();
-            }
-
-            return transactionUnit;
-        }
-
-        /// <summary>
-        /// 
-        /// </summary>
-        /// <param name="transactionThreadId"></param>
-        public void UnregisterTransaction(int transactionThreadId)
-        {
-            TransactionUnit transactionUnit = null;
-            Exception exc = null;
-
+            int transactionThreadId = unit.TransactionThreadId;
+            bool reserved;
             _sync_transactions.EnterWriteLock();
             try
             {
-                if (this._transactions.TryGetValue(transactionThreadId, out transactionUnit))
-                    this._transactions.Remove(transactionThreadId);
+                if (unit.Finishing || !_transactions.TryGetValue(transactionThreadId, out var current) ||
+                    !ReferenceEquals(current, unit))
+                    return;
+
+                // Only writers must remain visible to the conflict scan during cleanup.
+                reserved = unit.TransactionWriteTablesCount != 0;
+                unit.Finishing = true;
+                if (!reserved)
+                    _transactions.Remove(transactionThreadId);
             }
             finally
             {
                 _sync_transactions.ExitWriteLock();
             }
 
-            // Rollback/table I/O can be slow and must not serialize registration and lookup
-            // of every unrelated transaction.
-            if (transactionUnit != null)
+            bool finished = false;
+            try
             {
-                try
-                {
-                    transactionUnit.Dispose();
-                }
-                catch (System.Exception ex)
-                {
-                    exc = ex;
-                }
+                // TransactionIsFinished may roll back the shared trie. Do not hold a
+                // coordinator lock during I/O or let another writer enter that trie.
+                unit.Dispose();
+                finished = true;
             }
+            finally
+            {
+                if (reserved)
+                {
+                    _sync_transactions.EnterWriteLock();
+                    try
+                    {
+                        _transactions.Remove(transactionThreadId);
+                    }
+                    finally
+                    {
+                        _sync_transactions.ExitWriteLock();
+                    }
+                }
+                SignalWriteWaiters(transactionThreadId);
 
-            SignalWriteWaiters(transactionThreadId);
-
-            if (exc != null)
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exc).Throw();
-            
+                // Registration can end on rejection, before the application disposes
+                // its transaction. The thread's explicit session has a longer lifetime.
+                try { unit.Transaction.ReleaseOpenTables(); }
+                catch when (!finished) { /* Preserve the original rollback error. */ }
+            }
         }
 
         /// <summary>
@@ -230,7 +219,9 @@ namespace DBreeze.Transactions
             _sync_transactions.EnterWriteLock();
             try
             {
-                transactionUnits = _transactions.Values.ToList();
+                transactionUnits = _transactions.Values.Where(unit => !unit.Finishing).ToList();
+                foreach (TransactionUnit unit in transactionUnits)
+                    unit.Finishing = true;
                 this._transactions.Clear();
             }
             finally
@@ -264,13 +255,15 @@ namespace DBreeze.Transactions
         {
             internal readonly int TransactionThreadId;
             internal readonly List<string> Tables;
-            internal readonly DbThreadsGator Gate = new DbThreadsGator(false);
-            internal List<int> Blockers = new List<int>();
+            // Keep the spin short: the owner normally needs to finish a transaction before signaling.
+            internal readonly System.Threading.ManualResetEventSlim Gate = new(false, spinCount: 8);
+            internal readonly List<int> Blockers;
 
-            internal WriteReservationWaiter(int transactionThreadId, List<string> tables)
+            internal WriteReservationWaiter(int transactionThreadId, List<string> tables, List<int> blockers)
             {
                 TransactionThreadId = transactionThreadId;
                 Tables = new List<string>(tables);
+                Blockers = blockers;
             }
         }
 
@@ -290,7 +283,7 @@ namespace DBreeze.Transactions
                 if (removedTransactionThreadId == Int32.MinValue)
                 {
                     foreach (WriteReservationWaiter waiter in _writeWaiters.Values)
-                        waiter.Gate.OpenGate();
+                        waiter.Gate.Set();
                     return;
                 }
 
@@ -298,13 +291,13 @@ namespace DBreeze.Transactions
                 if (_writeWaiters.TryGetValue(removedTransactionThreadId, out removedWaiter))
                 {
                     RemoveWriteWaiterUnderLock(removedTransactionThreadId);
-                    removedWaiter.Gate.OpenGate();
+                    removedWaiter.Gate.Set();
                 }
 
                 foreach (WriteReservationWaiter waiter in _writeWaiters.Values)
                 {
                     if (waiter.Blockers.Remove(removedTransactionThreadId) && waiter.Blockers.Count == 0)
-                        waiter.Gate.OpenGate();
+                        waiter.Gate.Set();
                 }
             }
         }
@@ -334,10 +327,11 @@ namespace DBreeze.Transactions
         /// Access synchronizer.
         /// All calls of the WRITE LOCATOR come over this function.
         /// </summary>
-        /// <param name="transactionThreadId"></param>
+        /// <param name="owner">The requesting transaction registration.</param>
         /// <param name="tablesNames"></param>
-        public void RegisterWriteTablesForTransaction(int transactionThreadId, List<string> tablesNames,bool calledBySynchronizer)
+        public void RegisterWriteTablesForTransaction(TransactionUnit owner, List<string> tablesNames,bool calledBySynchronizer)
         {
+            int transactionThreadId = owner.TransactionThreadId;
             WriteReservationWaiter waiter = null;
             bool terminatingForDeadlock = false;
 
@@ -353,13 +347,13 @@ namespace DBreeze.Transactions
                     lock (_sync_dl)
                     {
                         if (waiter != null)
-                            waiter.Gate.CloseGate();
+                            waiter.Gate.Reset();
 
                         _sync_transactions.EnterReadLock();
                         try
                         {
                             this._transactions.TryGetValue(transactionThreadId, out transactionUnit);
-                            if (transactionUnit == null)
+                            if (transactionUnit != owner || owner.Finishing)
                             {
                                 transactionMissing = true;
                             }
@@ -370,10 +364,11 @@ namespace DBreeze.Transactions
                                     bool requiresDeadlockDetection = false;
                                     if (!calledBySynchronizer)
                                     {
-                                        if (DbUserTables.TableNamesIntersect(transactionUnit.GetTransactionWriteTablesNames(), tablesNames))
+                                        int transactionWriteTablesCount = transactionUnit.TransactionWriteTablesCount;
+                                        if (transactionWriteTablesCount != 0 &&
+                                            transactionUnit.IntersectsReservedTables(tablesNames, reservedFirstOnTie: true))
                                             return;
 
-                                        int transactionWriteTablesCount = transactionUnit.TransactionWriteTablesCount;
                                         if (_engine.Configuration.NotifyAhead_WhenWriteTablePossibleDeadlock && transactionWriteTablesCount > 0)
                                             throw new Exception("Put table \"" + tablesNames.FirstOrDefault() + "\" into tran.SynchronizeTables statement, because it will be modified");
 
@@ -382,36 +377,39 @@ namespace DBreeze.Transactions
                                         requiresDeadlockDetection = transactionWriteTablesCount > 0;
                                     }
 
-                                    waiter = new WriteReservationWaiter(transactionThreadId, tablesNames);
-                                    _writeWaiters[transactionThreadId] = waiter;
-                                    _writeWaiterSequence.Add(transactionThreadId);
-                                    transactionUnit.AddTransactionWriteTablesAwaitingReservation(tablesNames);
-
-                                    List<int> blockers = new List<int>();
-                                    foreach (var other in this._transactions)
+                                    List<int> blockers = null;
+                                    foreach (var other in _transactions)
                                     {
-                                        if (other.Key != transactionThreadId &&
-                                            DbUserTables.TableNamesIntersect(waiter.Tables, other.Value.GetTransactionWriteTablesNames()))
-                                            blockers.Add(other.Key);
+                                        if (other.Key != transactionThreadId && other.Value.TransactionWriteTablesCount != 0 &&
+                                            other.Value.IntersectsReservedTables(tablesNames, reservedFirstOnTie: false))
+                                            (blockers ??= new List<int>()).Add(other.Key);
                                     }
 
-                                    // A later request may pass unrelated requests, but never an earlier
-                                    // conflicting one. This prevents an exclusive writer from starving.
+                                    // Later requests must not pass earlier conflicting waiters.
                                     foreach (int queuedId in _writeWaiterSequence)
                                     {
-                                        if (queuedId == transactionThreadId)
-                                            break;
-                                        WriteReservationWaiter earlier;
-                                        if (_writeWaiters.TryGetValue(queuedId, out earlier) &&
-                                            DbUserTables.TableNamesIntersect(waiter.Tables, earlier.Tables) &&
-                                            !blockers.Contains(queuedId))
-                                            blockers.Add(queuedId);
+                                        var earlier = _writeWaiters[queuedId];
+                                        if (DbUserTables.TableNamesIntersect(tablesNames, earlier.Tables) &&
+                                            (blockers == null || !blockers.Contains(queuedId)))
+                                            (blockers ??= new List<int>()).Add(queuedId);
                                     }
+
+                                    // Both scans and the grant are under the same locks. Independent
+                                    // writers do not need a gate or an entry in the waiting queue.
+                                    if (blockers == null)
+                                    {
+                                        foreach (string tableName in tablesNames)
+                                            transactionUnit.AddTransactionWriteTable(tableName, null);
+                                        return;
+                                    }
+
+                                    waiter = new WriteReservationWaiter(transactionThreadId, tablesNames, blockers);
+                                    _writeWaiters.Add(transactionThreadId, waiter);
+                                    _writeWaiterSequence.Add(transactionThreadId);
 
                                     // Blockers are monotonic while the waiter is queued: a later conflicting
                                     // request cannot pass it, and an earlier waiter keeps the same transaction id
                                     // after its reservation is granted. Only transaction removal can unblock it.
-                                    waiter.Blockers = blockers;
                                     if (requiresDeadlockDetection)
                                     {
                                         foreach (int blocker in blockers)
@@ -428,7 +426,6 @@ namespace DBreeze.Transactions
                                 if (!deadlock && waiter.Blockers.Count == 0)
                                 {
                                     RemoveWriteWaiterUnderLock(transactionThreadId);
-                                    transactionUnit.ClearTransactionWriteTablesAwaitingReservation(tablesNames);
                                     foreach (string tableName in tablesNames)
                                         transactionUnit.AddTransactionWriteTable(tableName, null);
                                 }
@@ -481,13 +478,13 @@ namespace DBreeze.Transactions
 
                         try
                         {
-                            this.UnregisterTransaction(transactionThreadId);
+                            this.UnregisterTransaction(owner);
                         }
                         catch (Exception cleanupException)
                         {
                             cleanupFailure = cleanupFailure == null
                                 ? cleanupException
-                                : new Exception(cleanupFailure.ToString() + " --> " + cleanupException.ToString(), cleanupFailure);
+                                : DBreezeException.CombineFailures(cleanupFailure, cleanupException);
                         }
 
                         throw cleanupFailure == null
@@ -495,7 +492,7 @@ namespace DBreeze.Transactions
                             : DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTION_IN_DEADLOCK, cleanupFailure);
                     }
 
-                    waiter.Gate.PutGateHere();
+                    waiter.Gate.Wait();
                 }
             }
             catch (Exception ex)
@@ -521,17 +518,17 @@ namespace DBreeze.Transactions
                     }
                     catch (Exception cleanupException)
                     {
-                        failure = new Exception(failure.ToString() + " --> " + cleanupException.ToString(), failure);
+                        failure = DBreezeException.CombineFailures(failure, cleanupException);
                     }
                 }
 
                 try
                 {
-                    this.UnregisterTransaction(transactionThreadId);
+                    this.UnregisterTransaction(owner);
                 }
                 catch (Exception cleanupException)
                 {
-                    failure = new Exception(failure.ToString() + " --> " + cleanupException.ToString(), failure);
+                    failure = DBreezeException.CombineFailures(failure, cleanupException);
                 }
 
                 throw DBreezeException.Throw(
@@ -547,47 +544,58 @@ namespace DBreeze.Transactions
         /// Can return NULL (if DbIsNotOperatable)
         /// </summary>
         /// <param name="tableName"></param>
-        /// <param name="transactionThreadId"></param>
+        /// <param name="owner"></param>
         /// <returns></returns>
-        public LTrie GetTable_WRITE(string tableName, int transactionThreadId)
+        public LTrie GetTable_WRITE(string tableName, TransactionUnit owner)
+            => GetTableForWrite(tableName, owner, false);
+
+        internal LTrie GetTableForWrite(string tableName, TransactionUnit owner, bool restoreSource, string restoreFrom = null)
         {
             if (!this._engine.DBisOperable)
                 return null;
 
-            TransactionUnit transactionUnit = this.GetTransactionUnit(transactionThreadId);
-
-            if (transactionUnit != null)
+            int transactionThreadId = owner.TransactionThreadId;
+            if (!owner.Finishing)
             {
                 if (Environment.CurrentManagedThreadId != transactionThreadId)
                 {
-                    this.UnregisterTransaction(transactionThreadId);
+                    this.UnregisterTransaction(owner);
 
                     throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTION_CANBEUSED_FROM_ONE_THREAD);
                 }
 
 
+                // Reject an unrepresentable name before reserving it or aborting prior writes.
+                if (!Ascii.IsValid(tableName))
+                    DbUserTables.NameEncoding.GetByteCount(tableName.AsSpan());
                 //We must put Get_Table_Write through the same bottleneck as RegisterWriteTablesForTransaction
-                this.RegisterWriteTablesForTransaction(transactionThreadId, new List<string> { tableName },false);
+                this.RegisterWriteTablesForTransaction(owner, new List<string>(1) { tableName }, false);
                 //it will wait here till table for writing, reserved by other thread is released
 
                 LTrie tbl = null;
 
                 try
                 {
-                    tbl = this._engine.DBreezeSchema.GetTable(tableName);
+                    tbl = this._engine.DBreezeSchema.GetTable(tableName, owner.Transaction, restoreSource, restoreFrom: restoreFrom);
 
                     //Adding table to transaction unit with the ITransactable interface
-                    transactionUnit.AddTransactionWriteTable(tableName, tbl);    //added together with ITransactable
+                    owner.AddTransactionWriteTable(tableName, tbl);    //added together with ITransactable
 
                     //TODO  -   THIS TABLE LTrie must be Interfaced
                     //Telling to the table that transactionThreadId Thread will modify it
                     tbl.ModificationThreadId(transactionThreadId);
 
                 }
+                catch (Exception error) when ((restoreSource && error is System.IO.FileNotFoundException or System.IO.InvalidDataException)
+                    || (restoreFrom != null && error is ArgumentException { ParamName: "newTableFullPath" }))
+                {
+                    // A rejected restore leaves the caller free to finish unrelated writes.
+                    throw;
+                }
                 catch (Exception)
                 {
                     //Exception must come from Schema, by in-ability to get the table
-                    this.UnregisterTransaction(transactionThreadId);
+                    this.UnregisterTransaction(owner);
 
                     //CIRCULAR PARTLY
                     throw;
@@ -611,21 +619,20 @@ namespace DBreeze.Transactions
         /// 2. Table is not created, if doesn't exist.
         /// </summary>
         /// <param name="tableName"></param>
-        /// <param name="transactionThreadId"></param>
+        /// <param name="owner"></param>
         /// <param name="ignoreThreadIdCheck"></param>
         /// <returns></returns>
-        public LTrie GetTable_READ(string tableName, int transactionThreadId, bool ignoreThreadIdCheck = false)
+        public LTrie GetTable_READ(string tableName, TransactionUnit owner, bool ignoreThreadIdCheck = false)
         {           
             if (!this._engine.DBisOperable)
                 return null;
 
-            TransactionUnit transactionUnit = this.GetTransactionUnit(transactionThreadId);
-
-            if (transactionUnit != null)
+            int transactionThreadId = owner.TransactionThreadId;
+            if (!owner.Finishing)
             {
                 if (!ignoreThreadIdCheck && Environment.CurrentManagedThreadId != transactionThreadId)
                 {
-                    this.UnregisterTransaction(transactionThreadId);
+                    this.UnregisterTransaction(owner);
                     throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTION_CANBEUSED_FROM_ONE_THREAD);
                 }
 
@@ -633,15 +640,13 @@ namespace DBreeze.Transactions
 
                 try
                 {
-                    if (!this._engine.DBreezeSchema.IfUserTableExists(tableName))
-                        return null;
-
-                    tbl = this._engine.DBreezeSchema.GetTable(tableName);
+                    tbl = this._engine.DBreezeSchema.GetTable(tableName, owner.Transaction, existingOnly: true);
                 }
-                catch (Exception)
+                // Invalid input was rejected before opening a table. Keep earlier writes active.
+                catch (Exception error) when (error is not EncoderFallbackException)
                 {
                     //Exception must come from Schema, by in-ability to get the table
-                    this.UnregisterTransaction(transactionThreadId);
+                    this.UnregisterTransaction(owner);
 
                     //CIRCULAR PARTLY
                     throw;
@@ -659,154 +664,122 @@ namespace DBreeze.Transactions
 
     
 
-        public void Commit(int transactionThreadId)
+        public void Commit(TransactionUnit owner)
         {
             if (!this._engine.DBisOperable)
                 throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.DB_IS_NOT_OPERABLE,this._engine.DBisOperableReason,new Exception());
 
-            TransactionUnit transactionUnit = this.GetTransactionUnit(transactionThreadId);
-
-            if (transactionUnit != null)
+            if (!owner.Finishing)
             {
-                List<ITransactable> tablesForTransaction = transactionUnit.GetTransactionWriteTables();
+                owner.CaptureWriteTables(out var first, out var tablesForTransaction);
+                if (first == null)
+                    return;
 
-                 if (tablesForTransaction.Count() == 0)
-                 {
-                     //DO NOTHING
-                 }
-                 else if (tablesForTransaction.Count() == 1)
-                 {
-                     try
-                     {                         
-                         tablesForTransaction[0].SingleCommit();
-                     }
-                    catch (OperationCanceledException)
+                var pending = owner.Transaction.tsh?.PendingText;
+                if (tablesForTransaction == null && pending == null)
+                {
+                    try
                     {
+                        first.SingleCommit();
+                    }
+                    catch (TableNotOperableException)
+                    {
+                        _engine.DBisOperable = false;
+                        _engine.DBisOperableReason = "TransactionsCoordinator.Commit tablesForTransaction.Count = 1";
                         throw;
                     }
-                    //catch (System.Threading.ThreadAbortException ex)
-                    // {
-                    //     //We don'T make DBisOperable = false;                         
-                    //     throw ex;
-                    // }
-                     catch (TableNotOperableException)
-                     {
-                         this._engine.DBisOperable = false;
-                         this._engine.DBisOperableReason = "TransactionsCoordinator.Commit tablesForTransaction.Count = 1";
-                         //CASCADE, WHICH MUST BRING TO DB is not opearatbale state
-                         throw;
-                     }
-                     catch (System.Exception)
-                     {
-                         //Rollback was ok, so we just return mistake, why commit failed
-                         //CASCADE
-                         throw;
-                     }
-                     
-                 }
-                 else
-                 {
-                   
-                     //Gettign new TransactionJournalId
-                     ulong tranNumber = this._engine._transactionsJournal.GetTransactionNumber();
-
-                     foreach (var tt in tablesForTransaction)
-                     {
-                         try
-                         {
-                             //Adding table
-                             this._engine._transactionsJournal.AddTableForTransaction(tranNumber, tt);                             
-                             tt.ITRCommit();
-                             
-                         }
-                         catch (Exception ex)
-                         {
-                             //SMTH HAPPENED INSIDE OF COMMIT Trying to rollBack tables
-                             try
-                             {
-                                 foreach (var tt1 in tablesForTransaction)
-                                 {
-                                     tt1.ITRRollBack();
-                                 }
-
-                                 this._engine._transactionsJournal.RemoveTransactionFromDictionary(tranNumber);
-                             }
-                            catch (OperationCanceledException)
-                            {
-                                throw;
-                            }
-                            //catch (System.Threading.ThreadAbortException ex1)
-                            // {
-                            //     //We don'T make DBisOperable = false;                         
-                            //     throw ex1;
-                            // }
-                             catch (Exception ex1)
-                             {
-                                 //CASCADE, WHICH MUST BRING TO DB is not opearatbale state
-                                 this._engine.DBisOperable = false;
-                                 this._engine.DBisOperableReason = "TransactionsCoordinator.Commit tablesForTransaction.Count > 1";
-                                 throw new Exception(ex.ToString() +" --> " + ex1.ToString());
-                             }
-
-                             //In case if rollback succeeded we throw exception brough by bad commit
-
-                             //CASCADE from LTrieRootNode.TransactionalCommit
-                             throw;
-                         }
-                         
-                     }//end of foreach
-
-                     //Here we appear if all tables were succesfully commited (but it's not visible still for READING THREDS and all tables still have their rollback files active)
-                     
-                     //We have to finish the transaction
-                     try
-                     {
-                         this._engine._transactionsJournal.FinishTransaction(tranNumber);
-                     }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    //catch (System.Threading.ThreadAbortException ex)
-                    // {
-                    //     //We don'T make DBisOperable = false;                         
-                    //     throw ex;
-                    // }
-                     catch (Exception)
-                     {
-                         this._engine.DBisOperable = false;
-                         this._engine.DBisOperableReason = "TransactionsCoordinator.Commit FinishTransaction";                       
-                         throw;
-                     }                   
-
-                 }
+                }
+                else
+                    CommitGroup(owner, tablesForTransaction ?? new List<ITransactable> { first }, pending);
             }
             else
-            {
                 throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTION_DOESNT_EXIST);
+        }
+
+        private void CommitGroup(TransactionUnit owner, List<ITransactable> tables,
+            Dictionary<string, HashSet<uint>> pending)
+        {
+            var journal = _engine._transactionsJournal;
+            ulong number = journal.GetTransactionNumber();
+            var indexer = pending == null ? null : _engine.DeferredIndexer;
+            bool queueLocked = false;
+            LTrie queue = null;
+            try
+            {
+                try
+                {
+                    foreach (var table in tables)
+                    {
+                        journal.AddTableForTransaction(number, table);
+                        table.ITRCommit();
+                    }
+
+                    if (pending != null)
+                    {
+                        // Do not block unrelated queue operations during document preparation.
+                        byte[] payload = TextSearch.TextDeferredIndexer.Encode(pending);
+                        System.Threading.Monitor.Enter(indexer.SyncRoot, ref queueLocked);
+                        queue = indexer.StageText(payload);
+                        queue.ITRCommit();
+                        Storage.DurabilityTestHooks.Hit("wabi.queue-prepared");
+                    }
+                }
+                catch (Exception prepareError)
+                {
+                    try
+                    {
+                        owner.Transaction.DiscardRolledBackIndexes();
+                        queue?.ITRRollBack();
+                        foreach (var table in tables)
+                            table.ITRRollBack();
+                        journal.RemoveTransactionFromDictionary(number);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception rollbackError)
+                    {
+                        _engine.DBisOperable = false;
+                        _engine.DBisOperableReason = "TransactionsCoordinator.Commit tablesForTransaction.Count > 1";
+                        throw DBreezeException.CombineFailures(prepareError, rollbackError);
+                    }
+                    throw;
+                }
+
+                try
+                {
+                    journal.FinishGroup(number, queue);
+                }
+                catch (OperationCanceledException) when (queue == null) { throw; }
+                catch
+                {
+                    // Once the decision may be durable only recovery can resolve it.
+                    _engine.DBisOperable = false;
+                    _engine.DBisOperableReason = "TransactionsCoordinator.Commit FinishTransaction";
+                    throw;
+                }
+            }
+            finally
+            {
+                if (queueLocked)
+                    System.Threading.Monitor.Exit(indexer.SyncRoot);
             }
         }
 
-        public void Rollback(int transactionThreadId)
+        public void Rollback(TransactionUnit owner)
         {
             if (!this._engine.DBisOperable)
                 return;
 
-            TransactionUnit transactionUnit = this.GetTransactionUnit(transactionThreadId);
-
-            if (transactionUnit != null)
+            if (!owner.Finishing)
             {
-                List<ITransactable> tablesForTransaction = transactionUnit.GetTransactionWriteTables();
+                owner.CaptureWriteTables(out var first, out var tablesForTransaction);
+                if (first == null)
+                    return;
 
-                if (tablesForTransaction.Count() == 0)
-                {
-                    //DO NOTHING
-                }
-                else if (tablesForTransaction.Count() == 1)
+                if (tablesForTransaction == null)
                 {
                     try
                     {
-                        tablesForTransaction[0].SingleRollback();
+                        first.SingleRollback();
                     }
                     catch (OperationCanceledException)
                     {

@@ -47,7 +47,9 @@ namespace DBreeze.HNSW
         /// <summary>
         /// Number of bits per coordinate. 
         /// 0 = disabled (full precision, backward compatible).
-        /// 1..8 = enabled. Recommended: 2-4 for good quality, 4 for near-lossless.
+        /// For local float arrays on .NET 8, MSE accepts 1 through 8 and InnerProduct
+        /// accepts 1 through 9. InnerProduct widths 1 and 2 both store one centroid
+        /// bit and one projection sign per coordinate. The header keeps the requested width.
         /// </summary>
         public int BitWidth = 4;
 
@@ -59,7 +61,8 @@ namespace DBreeze.HNSW
 
         /// <summary>
         /// Seed for deterministic generation of rotation matrix Π and QJL matrix S.
-        /// Combined with table name hash to produce unique per-table matrices.
+        /// Keep this value stable when reopening a quantized table on .NET 8.
+        /// The stored vector does not contain its seed.
         /// Default = 42.
         /// </summary>
         public int RandomSeed = 42;

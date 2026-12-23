@@ -39,14 +39,7 @@ namespace DBreeze.Utils
         //   data:
         public static byte[] DecompressBytesBrotliDBreeze(this byte[] data)
         {
-            using MemoryStream stream = new MemoryStream(data);
-            using MemoryStream memoryStream = new MemoryStream();
-            using (BrotliStream brotliStream = new BrotliStream(stream, CompressionMode.Decompress))
-            {
-                brotliStream.CopyTo(memoryStream);
-            }
-
-            return memoryStream.ToArray();
+            return CompressedInput.Brotli(data, default);
         }
 
         //
@@ -91,8 +84,17 @@ namespace DBreeze.Utils
         public static async Task CompressFileAsyncBrotliDBreeze(string originalFileName, string compressedFileName, CancellationToken cancel = default(CancellationToken), CompressionLevel compressionLevel = CompressionLevel.Optimal)
         {
             using FileStream originalStream = File.Open(originalFileName, FileMode.Open);
-            using FileStream compressedStream = File.Create(compressedFileName);
-            await CompressStreamAsyncBrotliDBreeze(originalStream, compressedStream, cancel, compressionLevel);
+            if ((uint)compressionLevel > (uint)CompressionLevel.SmallestSize)
+                throw new ArgumentException("Enum value was out of legal range.", nameof(compressionLevel));
+
+            if (cancel.CanBeCanceled)
+            {
+                await BrotliFileOutput.TransformAsync(originalStream, compressedFileName, cancel, compressionLevel).ConfigureAwait(false);
+                return;
+            }
+
+            using FileStream compressedStream = new FileStream(compressedFileName, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 1);
+            await CompressStreamAsyncBrotliDBreeze(originalStream, compressedStream, cancel, compressionLevel).ConfigureAwait(false);
         }
 
         //
@@ -125,16 +127,20 @@ namespace DBreeze.Utils
         //   bytes:
         //
         //   cancel:
-        public static async Task<byte[]> DecompressBytesAsyncBrotliDBreeze(byte[] bytes, CancellationToken cancel = default(CancellationToken))
+        public static Task<byte[]> DecompressBytesAsyncBrotliDBreeze(byte[] bytes, CancellationToken cancel = default(CancellationToken))
         {
-            using MemoryStream inputStream = new MemoryStream(bytes);
-            using MemoryStream outputStream = new MemoryStream();
-            using (BrotliStream compressionStream = new BrotliStream(inputStream, CompressionMode.Decompress))
+            try
             {
-                await compressionStream.CopyToAsync(outputStream, cancel);
+                return Task.FromResult(CompressedInput.Brotli(bytes, cancel));
             }
-
-            return outputStream.ToArray();
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                return Task.FromCanceled<byte[]>(cancel);
+            }
+            catch (Exception error)
+            {
+                return Task.FromException<byte[]>(error);
+            }
         }
 
         //
@@ -157,8 +163,7 @@ namespace DBreeze.Utils
         public static async Task DecompressFileAsyncBrotliDBreeze(string compressedFileName, string outputFileName, CancellationToken cancel = default(CancellationToken))
         {
             using FileStream compressedFileStream = File.Open(compressedFileName, FileMode.Open);
-            using FileStream outputFileStream = File.Create(outputFileName);
-            await DecompressStreamAsyncBrotliDBreeze(compressedFileStream, outputFileStream, cancel);
+            await BrotliFileOutput.TransformAsync(compressedFileStream, outputFileName, cancel, null).ConfigureAwait(false);
         }
 
         //
@@ -180,8 +185,20 @@ namespace DBreeze.Utils
         //   cancel:
         public static async Task DecompressStreamAsyncBrotliDBreeze(Stream compressedStream, Stream outputStream, CancellationToken cancel = default(CancellationToken))
         {
-            using BrotliStream decompressor = new BrotliStream(compressedStream, CompressionMode.Decompress);
-            await decompressor.CopyToAsync(outputStream, cancel);
+            ArgumentNullException.ThrowIfNull(compressedStream, "stream");
+            if (!compressedStream.CanRead)
+                throw new ArgumentException("The stream does not support reading.", "stream");
+            using (compressedStream)
+            {
+                ArgumentNullException.ThrowIfNull(outputStream, "destination");
+                if (!outputStream.CanWrite)
+                {
+                    if (!outputStream.CanRead)
+                        throw new ObjectDisposedException("destination");
+                    throw new NotSupportedException("The stream does not support writing.");
+                }
+                await CompressedInput.CopyBrotliAsync(compressedStream, outputStream, cancel).ConfigureAwait(false);
+            }
         }
     }
 }

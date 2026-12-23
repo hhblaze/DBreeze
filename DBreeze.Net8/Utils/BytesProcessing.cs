@@ -202,6 +202,16 @@ namespace DBreeze.Utils
 
         #region "Bytes concatenation"
 
+        // Keep the full length until we know the result fits in one CLR array.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static byte[] AllocateConcat(long len)
+        {
+            if ((ulong)len > (uint)Array.MaxLength)
+                throw new ArgumentOutOfRangeException(nameof(len), "The concatenated data exceeds the maximum byte array length.");
+
+            return GC.AllocateUninitializedArray<byte>((int)len);
+        }
+
         /// <summary>
         /// Fastest Method. Works only for int-dimesional arrays only. 
         /// When necessary to concat many arrays use ConcatMany
@@ -214,7 +224,7 @@ namespace DBreeze.Utils
             if (ar1 == null || ar1.Length == 0) return ar2?.CloneArray() ?? Array.Empty<byte>();
             if (ar2 == null || ar2.Length == 0) return ar1.CloneArray();
 
-            byte[] ret = GC.AllocateUninitializedArray<byte>(ar1.Length + ar2.Length);
+            byte[] ret = AllocateConcat((long)ar1.Length + ar2.Length);
             ar1.CopyTo(ret.AsSpan());
             ar2.CopyTo(ret.AsSpan(ar1.Length));
 
@@ -241,7 +251,7 @@ namespace DBreeze.Utils
         public static byte[] Concat(this byte ar1, byte[] ar2)
         {
             if (ar2 == null || ar2.Length == 0) return new byte[] { ar1 };
-            byte[] ret = GC.AllocateUninitializedArray<byte>(1 + ar2.Length);
+            byte[] ret = AllocateConcat((long)1 + ar2.Length);
             ret[0] = ar1;
             ar2.CopyTo(ret.AsSpan(1));
             return ret;
@@ -251,7 +261,7 @@ namespace DBreeze.Utils
         {
             if (ar1 == null || ar1.Length == 0) return new byte[] { ar2 };
 
-            byte[] ret = GC.AllocateUninitializedArray<byte>(ar1.Length + 1);
+            byte[] ret = AllocateConcat((long)ar1.Length + 1);
             ar1.CopyTo(ret.AsSpan());
             ret[^1] = ar2; // ^1 is index from end
 
@@ -268,22 +278,26 @@ namespace DBreeze.Utils
         /// <returns></returns>
         public static byte[] ConcatMany(this byte[] ar1, params byte[][] arrays)
         {
+            // Preserve the null-array contract of this overload.
+            return ConcatParts(ar1, arrays ?? throw new NullReferenceException());
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static byte[] ConcatParts(byte[] ar1, ReadOnlySpan<byte[]> arrays)
+        {
             long len = ar1?.Length ?? 0;
             foreach (var data in arrays)
             {
                 if (data != null) len += data.Length;
             }
 
-            if (len > int.MaxValue)
-                throw new ArgumentOutOfRangeException(nameof(len));
-
-            byte[] ret = GC.AllocateUninitializedArray<byte>((int)len);
+            byte[] ret = AllocateConcat(len);
             int offset = 0;
 
             if (ar1 != null && ar1.Length > 0)
             {
-                ar1.CopyTo(ret.AsSpan(offset));
-                offset += ar1.Length;
+                ar1.CopyTo(ret.AsSpan());
+                offset = ar1.Length;
             }
 
             foreach (byte[] data in arrays)
@@ -292,6 +306,8 @@ namespace DBreeze.Utils
                 data.CopyTo(ret.AsSpan(offset));
                 offset += data.Length;
             }
+            if (offset != ret.Length)
+                throw new InvalidOperationException("The concatenated length changed during enumeration.");
             return ret;
         }
 
@@ -303,19 +319,26 @@ namespace DBreeze.Utils
         /// <returns></returns>
         public static byte[] ConcatMany(this byte[] ar1, IList<byte[]> arrays)
         {
+            // Use indexed storage only for the built-in containers. Derived
+            // lists can reimplement enumeration and must keep their own order.
+            if (arrays is byte[][] parts)
+                return ConcatParts(ar1, parts);
+            if (arrays.GetType() == typeof(List<byte[]>))
+                return ConcatParts(ar1, CollectionsMarshal.AsSpan((List<byte[]>)arrays));
+
             long len = ar1?.Length ?? 0;
             foreach (var data in arrays)
             {
                 if (data != null) len += data.Length;
             }
 
-            byte[] ret = GC.AllocateUninitializedArray<byte>((int)len);
+            byte[] ret = AllocateConcat(len);
             int offset = 0;
 
             if (ar1 != null && ar1.Length > 0)
             {
-                ar1.CopyTo(ret.AsSpan(offset));
-                offset += ar1.Length;
+                ar1.CopyTo(ret.AsSpan());
+                offset = ar1.Length;
             }
 
             foreach (byte[] data in arrays)
@@ -324,6 +347,8 @@ namespace DBreeze.Utils
                 data.CopyTo(ret.AsSpan(offset));
                 offset += data.Length;
             }
+            if (offset != ret.Length)
+                throw new InvalidOperationException("The concatenated length changed during enumeration.");
             return ret;
         }
 
@@ -334,22 +359,7 @@ namespace DBreeze.Utils
         /// <returns></returns>
         public static byte[] Concat(this IList<byte[]> arrays)
         {
-            long len = 0;
-            foreach (var data in arrays)
-            {
-                if (data != null) len += data.Length;
-            }
-
-            byte[] ret = GC.AllocateUninitializedArray<byte>((int)len);
-            int offset = 0;
-
-            foreach (byte[] data in arrays)
-            {
-                if (data == null || data.Length == 0) continue;
-                data.CopyTo(ret.AsSpan(offset));
-                offset += data.Length;
-            }
-            return ret;
+            return ConcatMany(null, arrays);
         }
 
         /// <summary>
@@ -382,11 +392,7 @@ namespace DBreeze.Utils
                 return new byte[] { indexNumber };
             //List<byte[]> xbts = new List<byte[]>();
             //xbts.Add(DataTypes.DataTypesConvertor.ConvertValue(indexNumber, typeof(byte)));
-            List<byte[]> xbts = [DataTypes.DataTypesConvertor.ConvertValue(indexNumber, typeof(byte))];
-            foreach (var prop in pars)
-                xbts.Add(DataTypes.DataTypesConvertor.ConvertValue(prop, prop.GetType()));
-
-            return xbts.Concat();
+            return Compose(indexNumber, null, pars);
         }
 
         /// <summary>
@@ -399,11 +405,7 @@ namespace DBreeze.Utils
         {
             if (pars == null || pars.Length < 1)
                 return null;
-            List<byte[]> xbts = [];// new List<byte[]>();
-            foreach (var prop in pars)
-                xbts.Add(DataTypes.DataTypesConvertor.ConvertValue(prop, prop.GetType()));
-
-            return xbts.Concat();
+            return Compose(0, null, pars);
         }
 
         /// <summary>
@@ -420,18 +422,95 @@ namespace DBreeze.Utils
 
             //List<byte[]> xbts = new List<byte[]>();
             //xbts.Add(DataTypes.DataTypesConvertor.ConvertValue(par1, par1.GetType()));
-            List<byte[]> xbts = [DataTypes.DataTypesConvertor.ConvertValue(par1, par1.GetType())];
-            if (pars != null)
-                foreach (var prop in pars)
-                    xbts.Add(DataTypes.DataTypesConvertor.ConvertValue(prop, prop.GetType()));
+            return Compose(0, par1, pars);
+        }
 
-            return xbts.Concat();
+        // Size only immutable built-in formats. If any part needs a converter, run
+        // all conversions once, left to right, before copying their results.
+        private static byte[] Compose(byte index, object first, object[] parts)
+        {
+            long length = index == 0 ? 0 : 1;
+            if (first != null)
+            {
+                int width = PartWidth(first);
+                if (width < 0) return ConvertParts(index, first, parts);
+                length += width;
+            }
+            foreach (object part in parts.AsSpan())
+            {
+                int width = PartWidth(part);
+                if (width < 0) return ConvertParts(index, first, parts);
+                length += width;
+            }
+
+            byte[] result = AllocateConcat(length);
+            Span<byte> tail = result;
+            if (index != 0)
+            {
+                tail[0] = index;
+                tail = tail.Slice(1);
+            }
+            if (first != null) tail = tail.Slice(WritePart(first, tail));
+            foreach (object part in parts.AsSpan())
+                tail = tail.Slice(WritePart(part, tail));
+            if (!tail.IsEmpty) throw new InvalidOperationException("The components changed during encoding.");
+            return result;
+        }
+
+        private static byte[] ConvertParts(byte index, object first, object[] parts)
+        {
+            var buffers = new byte[(parts?.Length ?? 0) + (first == null ? 0 : 1)][];
+            int i = 0;
+            if (first != null)
+                buffers[i++] = DataTypes.DataTypesConvertor.ConvertValue(first, first.GetType());
+            foreach (object part in parts.AsSpan())
+                buffers[i++] = DataTypes.DataTypesConvertor.ConvertValue(part, part.GetType());
+            return ConcatParts(index == 0 ? null : new byte[] { index }, buffers);
+        }
+
+        private static int PartWidth(object part) => part switch
+        {
+            int or uint or float => 4,
+            long or ulong or DateTime => 8,
+            byte or sbyte or bool => 1,
+            short or ushort or char => 2,
+            string text => Encoding.UTF8.GetByteCount(text),
+            byte[] bytes => bytes.Length,
+            double => 9,
+            decimal => BCNT_DECIMAL,
+            Guid => 16,
+            _ => -1
+        };
+
+        private static int WritePart(object part, Span<byte> dest)
+        {
+            switch (part)
+            {
+                case int n: BinaryPrimitives.WriteInt32BigEndian(dest, n ^ int.MinValue); return 4;
+                case uint n: BinaryPrimitives.WriteUInt32BigEndian(dest, n); return 4;
+                case long n: BinaryPrimitives.WriteInt64BigEndian(dest, n ^ long.MinValue); return 8;
+                case ulong n: BinaryPrimitives.WriteUInt64BigEndian(dest, n); return 8;
+                case DateTime t: BinaryPrimitives.WriteInt64BigEndian(dest, t.Ticks); return 8;
+                case byte n: dest[0] = n; return 1;
+                case sbyte n: dest[0] = (byte)(n - sbyte.MinValue); return 1;
+                case bool b: dest[0] = b ? (byte)1 : (byte)0; return 1;
+                case short n: BinaryPrimitives.WriteUInt16BigEndian(dest, (ushort)(n - short.MinValue)); return 2;
+                case ushort n: BinaryPrimitives.WriteUInt16BigEndian(dest, n); return 2;
+                case char c: BinaryPrimitives.WriteUInt16LittleEndian(dest, char.IsSurrogate(c) ? '\uFFFD' : c); return 2;
+                case string text: return Encoding.UTF8.GetBytes(text, dest);
+                case byte[] bytes: bytes.CopyTo(dest); return bytes.Length;
+                case double n: Write_9_bytes_array_BigEndian(n, dest.Slice(0, 9)); return 9;
+                case float n: Write_4_bytes_array_BigEndian(n, dest.Slice(0, 4)); return 4;
+                case decimal n: WriteDecimal(n, dest.Slice(0, BCNT_DECIMAL)); return BCNT_DECIMAL;
+                case Guid id when id.TryWriteBytes(dest): return 16;
+                default: throw new InvalidOperationException("The components changed during encoding.");
+            }
         }
 
         #endregion
 
         /// <summary>
-        /// If not found returns -1
+        /// Returns the byte offset, or -1 if the encoded pattern is empty or not found.
         /// </summary>
         /// <param name="ar"></param>
         /// <param name="search"></param>
@@ -439,13 +518,11 @@ namespace DBreeze.Utils
         /// <returns></returns>
         public static int indexOfStringInByteArray(this byte[] ar, string search, Encoding en)
         {
-            if (ar == null || ar.Length == 0 || string.IsNullOrEmpty(search)) return -1;
-            byte[] sr = en.GetBytes(search);
-            return ar.AsSpan().IndexOf(sr);
+            return IndexOfStringInByteArray(ar, search, en);
         }
 
         /// <summary>
-        /// If not found returns -1
+        /// Returns the byte offset, or -1 if the encoded pattern is empty or not found.
         /// </summary>
         /// <param name="ar"></param>
         /// <param name="search"></param>
@@ -454,8 +531,8 @@ namespace DBreeze.Utils
         public static int IndexOfStringInByteArray(this byte[] ar, string search, Encoding en)
         {
             if (ar == null || ar.Length == 0 || string.IsNullOrEmpty(search)) return -1;
-            byte[] sr = en.GetBytes(search);
-            return ar.AsSpan().IndexOf(sr);
+            // An encoder fallback can discard every character in a non-empty string.
+            return IndexOfByteArray(ar, en.GetBytes(search));
         }
 
         /// <summary>
@@ -554,7 +631,7 @@ namespace DBreeze.Utils
             if (value == null || value.Length != 9 || value[0] == 0)
                 return null;
 
-            return new DateTime((long)(new byte[] { value[1], value[2], value[3], value[4], value[5], value[6], value[7], value[8] }.To_UInt64_BigEndian()));
+            return new DateTime(BinaryPrimitives.ReadInt64BigEndian(value.AsSpan(1)));
             //return new DateTime(value.To_Int64_BigEndian());
 
         }
@@ -609,7 +686,9 @@ namespace DBreeze.Utils
         /// <returns></returns>
         public static char To_Char(this byte[] value)
         {
-            return (System.Text.Encoding.Unicode.GetChars(value)[0]);
+            if (value == null || value.Length == 0)
+                return Encoding.Unicode.GetChars(value)[0]; // Preserve both legacy exceptions.
+            return FirstUnicodeChar(value);
 
         }
         #endregion
@@ -626,7 +705,16 @@ namespace DBreeze.Utils
             if (value == null || value.Length != 3 || value[0] == 0)
                 return null;
 
-            return (System.Text.Encoding.Unicode.GetChars(new byte[] { value[1], value[2] })[0]);
+            return FirstUnicodeChar(value.AsSpan(1));
+        }
+
+        private static char FirstUnicodeChar(ReadOnlySpan<byte> bytes)
+        {
+            if (bytes.Length < 2) return '\uFFFD';
+            char c = (char)BinaryPrimitives.ReadUInt16LittleEndian(bytes);
+            if (!char.IsSurrogate(c)) return c;
+            return bytes.Length >= 4 && char.IsSurrogatePair(c, (char)BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(2)))
+                ? c : '\uFFFD';
 
         }
         #endregion
@@ -934,7 +1022,7 @@ namespace DBreeze.Utils
             if (value == null || value.Length != 5 || value[0] == 0)
                 return null;
 
-            return (int?)((new byte[] { value[1], value[2], value[3], value[4] }).To_UInt32_BigEndian() + int.MinValue);
+            return BinaryPrimitives.ReadInt32BigEndian(value.AsSpan(1)) ^ int.MinValue;
 
             //return (int)((value.Substring(1)).To_UInt32_BigEndian() + int.MinValue);
         }
@@ -1129,7 +1217,7 @@ namespace DBreeze.Utils
             if (value == null || value.Length != 9 || value[0] == 0)
                 return null;
 
-            return (long?)((new byte[] { value[1], value[2], value[3], value[4], value[5], value[6], value[7], value[8] }).To_UInt64_BigEndian() - (ulong)Math.Abs(long.MinValue + 1) - 1);
+            return BinaryPrimitives.ReadInt64BigEndian(value.AsSpan(1)) ^ long.MinValue;
         }
 
         //[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1305,168 +1393,61 @@ namespace DBreeze.Utils
 
         #region "Decimal"
 
-        //        private static readonly decimal[] Pow10decimal =
-        //{
-        //    1m, 10m, 100m, 1000m, 10000m, 100000m,
-        //    1000000m, 10000000m, 100000000m,
-        //    1000000000m, 10000000000m, 100000000000m,
-        //    1000000000000m, 10000000000000m, 100000000000000m,
-        //    1000000000000000m, 10000000000000000m,
-        //    100000000000000000m, 1000000000000000000m,
-        //    10000000000000000000m, 100000000000000000000m,
-        //    1000000000000000000000m, 10000000000000000000000m,
-        //    100000000000000000000000m, 1000000000000000000000000m,
-        //    10000000000000000000000000m, 100000000000000000000000000m,
-        //    1000000000000000000000000000m,
-        //    10000000000000000000000000000m // Index 28 safety fallback
-        //};
-
-        //private static readonly decimal[] Pow10decimal = CreatePow10decimal();
-
-        //private static decimal[] CreatePow10decimal()
-        //{
-        //    const int max = 28; // decimal precision limit
-
-        //    var arr = new decimal[max + 1];
-        //    arr[0] = 1m;
-
-        //    for (int i = 1; i <= max; i++)
-        //    {
-        //        arr[i] = arr[i - 1] * 10m;
-        //    }
-
-        //    return arr;
-        //}
-
-        /// <summary>
-        /// Converts sortable byte[15] to decimal
-        /// </summary>
-        public static decimal To_Decimal_BigEndian(this byte[] input)
+        // The on-disk factors are exact powers of ten. Converting Math.Pow
+        // from double changed their low bits on .NET 11, even for the key 1m.
+        // The nested type leaves non-decimal converters out of initialization.
+        private static class DecimalScale
         {
-            // is Value positive
-            bool blIsPositive = ((input[0] & 128) > 0);
+            // The net8.0 assembly can also run on newer runtimes. On .NET 8-10
+            // keep each runtime's existing conversion when replacing just the DLL.
+            internal static readonly bool UseNet8Rounding = Environment.Version.Major >= 11;
+            internal static readonly decimal[] ByDigits = Create();
+            // Store once even on runtimes that materialize an inline span
+            // literal on every call before tiered optimization.
+            internal static readonly uint[] SmallPowers = [1, 10, 100, 1_000, 10_000, 100_000,
+                1_000_000, 10_000_000, 100_000_000, 1_000_000_000];
 
-            decimal decimalValuePart = 0M;
-            // read actual decimal value (without lastDigit)
-            if (blIsPositive)
+            private static decimal[] Create()
             {
-                decimalValuePart = new decimal(new int[4]
+                var factors = new decimal[28];
+                decimal factor = 1m;
+                for (int digits = factors.Length - 1; digits >= 0; digits--)
                 {
-                    (int)(input[9] << 24 | input[10] << 16 | input[11] << 8 | input[12]),
-                    (int)(input[5] << 24 | input[6] << 16 | input[7] << 8 | input[8]),
-                    (int)(input[1] << 24 | input[2] << 16 | input[3] << 8 | input[4]),
-                    (int)0
-                });
+                    factor *= 10m;
+                    factors[digits] = factor;
+                }
+                return factors;
             }
-            else
-            {
-                decimalValuePart = new decimal(new int[4]
-                {
-                    (int)(~((input[9]) << 24 | (input[10]) << 16 | (input[11]) << 8 | (input[12]))),
-                    (int)(~((input[5]) << 24 | (input[6]) << 16 | (input[7]) << 8 | (input[8]))),
-                    (int)(~((input[1]) << 24 | (input[2]) << 16 | (input[3]) << 8 | (input[4]))),
-                    (int)0
-                });
-            }
-
-            // last value, cutted if 29 digits value
-            byte lastDigit = (byte)(input[13] >> 3);
-            if (!blIsPositive) lastDigit = (byte)((~lastDigit) & 0x1F);
-
-            // number of Digits (from original Decimal information)
-            byte numOfDigits = (byte)(input[14] & 0x1F);
-
-            // scale (fractal size of value, from original Decimal information)
-            byte scale = (byte)(((input[13] & 0x03) << 3) + (input[14] >> 5));
-
-            if (numOfDigits < 28)
-            {
-                decimalValuePart = Math.Floor(decimalValuePart / (decimal)Math.Pow(10, 28 - numOfDigits));
-            }
-
-            if (numOfDigits == 29)
-            {
-                decimalValuePart = (decimalValuePart * 10) + lastDigit;
-            }
-
-            int[] decArray = decimal.GetBits(decimalValuePart);
-
-            return new decimal(new int[4]
-            {
-                decArray[0],
-                decArray[1],
-                decArray[2],
-                (int)((blIsPositive ? 0 : (1 << 31)) + (scale << 16))
-            });
         }
 
         /// <summary>
         /// Converts sortable byte[15] to decimal
         /// </summary>
-        /// <param name="input"></param>
-        /// <returns></returns>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static decimal To_Decimal_BigEndian(this ReadOnlySpan<byte> input)
+        public static decimal To_Decimal_BigEndian(this byte[] input) => ReadDecimal(input[0], input.AsSpan(1));
+
+        // The coefficient is stored most significant word first. The last two
+        // bytes also retain the original scale, including the scale of zero.
+        private static decimal ReadDecimal(byte header, ReadOnlySpan<byte> payload)
         {
-            // is Value positive
-            bool blIsPositive = ((input[0] & 128) > 0);
+            bool negative = (header & 0x80) == 0;
+            int mask = negative ? -1 : 0;
+            int digits = payload[13] & 31;
+            int scale = ((payload[12] & 3) << 3) | (payload[13] >> 5);
+            decimal coefficient = new decimal(
+                BinaryPrimitives.ReadInt32BigEndian(payload.Slice(8)) ^ mask,
+                BinaryPrimitives.ReadInt32BigEndian(payload.Slice(4)) ^ mask,
+                BinaryPrimitives.ReadInt32BigEndian(payload) ^ mask, false, 0);
 
-            decimal decimalValuePart = 0M;
+            if (digits < 28)
+                coefficient = Math.Floor(coefficient / DecimalScale.ByDigits[digits]);
+            else if (digits == 29)
+                coefficient = coefficient * 10 + (((payload[12] ^ mask) >> 3) & 31);
 
-            // read actual decimal value (without lastDigit)
-            if (blIsPositive)
-            {
-                decimalValuePart = new decimal(new int[4]
-                {
-            (int)(input[9] << 24 | input[10] << 16 | input[11] << 8 | input[12]),
-            (int)(input[5] << 24 | input[6] << 16 | input[7] << 8 | input[8]),
-            (int)(input[1] << 24 | input[2] << 16 | input[3] << 8 | input[4]),
-            0
-                });
-            }
-            else
-            {
-                decimalValuePart = new decimal(new int[4]
-                {
-            (int)(~((input[9]) << 24 | (input[10]) << 16 | (input[11]) << 8 | (input[12]))),
-            (int)(~((input[5]) << 24 | (input[6]) << 16 | (input[7]) << 8 | (input[8]))),
-            (int)(~((input[1]) << 24 | (input[2]) << 16 | (input[3]) << 8 | (input[4]))),
-            0
-                });
-            }
-
-            // last value, cutted if 29 digits value
-            byte lastDigit = (byte)(input[13] >> 3);
-            if (!blIsPositive) lastDigit = (byte)((~lastDigit) & 0x1F);
-
-            // number of Digits (from original Decimal information)
-            byte numOfDigits = (byte)(input[14] & 0x1F);
-
-            // scale (fractal size of value, from original Decimal information)
-            byte scale = (byte)(((input[13] & 0x03) << 3) + (input[14] >> 5));
-
-            if (numOfDigits < 28)
-            {
-                decimalValuePart = Math.Floor(decimalValuePart / (decimal)Math.Pow(10, 28 - numOfDigits));
-            }
-
-            if (numOfDigits == 29)
-            {
-                decimalValuePart = (decimalValuePart * 10) + lastDigit;
-            }
-
-            int[] decArray = decimal.GetBits(decimalValuePart);
-
-            return new decimal(new int[4]
-            {
-        decArray[0],
-        decArray[1],
-        decArray[2],
-        (int)((blIsPositive ? 0 : (1 << 31)) + (scale << 16))
-            });
+            Span<int> bits = stackalloc int[4];
+            decimal.GetBits(coefficient, bits);
+            bits[3] = (negative ? int.MinValue : 0) | (scale << 16);
+            return new decimal(bits);
         }
-
-
 
         #endregion
 
@@ -1487,7 +1468,7 @@ namespace DBreeze.Utils
             if (input.Length != 16 || input[0] == 0)
                 return null;
 
-            return To_Decimal_BigEndian(input.Slice(1));
+            return ReadDecimal(input[1], input.Slice(2));
         }
         #endregion
 
@@ -1548,6 +1529,12 @@ namespace DBreeze.Utils
             }
 
             if (value == 0) return 0.0;
+
+            // The writer rounds to 15 significant digits, then appends a zero.
+            // For either finite extreme that decimal is just outside the double
+            // range. Use the finite endpoint that encodes back to these bytes.
+            if (exp == EPOS_DOUBLE && value == 1_797_693_134_862_320UL)
+                return isPositive ? double.MaxValue : double.MinValue;
 
             // Count digits (same logic as yours)
             int digits =
@@ -1718,15 +1705,18 @@ namespace DBreeze.Utils
         #region "Double array"
 
         /// <summary>
-        /// Converts double[] to byte[]. Reversed DoubleArrayToByteArray
+        /// Copies whole doubles from their native byte representation.
         /// </summary>
         /// <param name="byteArray"></param>
         /// <returns></returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static double[] ByteArrayToDoubleArray(this byte[] byteArray)
         {
-            int doubleArrayLength = byteArray.Length / sizeof(double);
-            double[] doubleArray = new double[doubleArrayLength];
-            Buffer.BlockCopy(byteArray, 0, doubleArray, 0, byteArray.Length);
+            if (byteArray.Length % sizeof(double) != 0)
+                throw new ArgumentException("Expected a whole number of doubles.", nameof(byteArray));
+
+            double[] doubleArray = GC.AllocateUninitializedArray<double>(byteArray.Length / sizeof(double));
+            byteArray.AsSpan().CopyTo(MemoryMarshal.AsBytes(doubleArray.AsSpan()));
             return doubleArray;
         }
 
@@ -1744,15 +1734,19 @@ namespace DBreeze.Utils
         #region "Double array"
 
         /// <summary>
-        /// Converts byte[] to double[]. Reversed ByteArrayToDoubleArray
+        /// Copies all doubles to a byte array in native order.
         /// </summary>
         /// <param name="doubleArray"></param>
         /// <returns></returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static byte[] DoubleArrayToByteArray(this double[] doubleArray)
         {
+            if (doubleArray.Length > Array.MaxLength / sizeof(double))
+                throw new ArgumentOutOfRangeException(nameof(doubleArray), "The doubles do not fit in one byte array.");
+
             int byteArrayLength = doubleArray.Length * sizeof(double);
-            byte[] byteArray = new byte[byteArrayLength];
-            Buffer.BlockCopy(doubleArray, 0, byteArray, 0, byteArrayLength);
+            byte[] byteArray = GC.AllocateUninitializedArray<byte>(byteArrayLength);
+            MemoryMarshal.AsBytes(doubleArray.AsSpan()).CopyTo(byteArray);
             return byteArray;
         }
         ////[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2562,71 +2556,73 @@ namespace DBreeze.Utils
         /// <returns></returns>
         public static byte[] To_15_bytes_array_BigEndian(this decimal input)
         {
-            int[] decArray = decimal.GetBits(input);
+            byte[] result = new byte[BCNT_DECIMAL];
+            WriteDecimal(input, result);
+            return result;
+        }
 
-            // sign of value
-            bool blIsPositive = ((decArray[3] & 0x80000000) == 0);
+        private static int SmallDecimalDigits(uint value)
+        {
+            // For bit lengths 1..32 this is exactly floor(log10(2^length)).
+            // One comparison with that power of ten gives the digit count,
+            // including the historical count of zero digits for zero.
+            int length = System.Numerics.BitOperations.Log2(value) + 1;
+            int index = (length * 1233) >> 12;
+            return index + (value >= DecimalScale.SmallPowers[index] ? 1 : 0);
+        }
 
-            // scale size (number of digits in fractal part)
-            byte scale = (byte)(decArray[3] >> 16);
+        // Keep the .NET 8 x64 rounding steps for the unscaled 96-bit coefficient.
+        // A direct decimal-to-double cast on .NET 11 can move Log10 across a
+        // digit boundary. The low word used to round as a signed long first.
+        private static double Net8DecimalCoefficient(ReadOnlySpan<int> bits)
+        {
+            const double two64 = 18446744073709551616.0;
+            long low = ((long)bits[1] << 32) | (uint)bits[0];
+            double rounded = low;
+            if (low < 0)
+                rounded += two64;
+            rounded += (uint)bits[2] * two64;
+            return rounded;
+        }
 
-            // decimal part - value without decimal point
-            decimal decimalValuePart = new decimal(new int[4] { decArray[0], decArray[1], decArray[2], 0 });
+        private static void WriteDecimal(decimal input, Span<byte> output)
+        {
+            Span<int> bits = stackalloc int[4];
+            decimal.GetBits(input, bits);
+            bool negative = bits[3] < 0;
+            int scale = (bits[3] >> 16) & 255;
+            decimal coefficient = new decimal(bits[0], bits[1], bits[2], false, 0);
 
-            // number of digits in decimal part
-            byte numOfDigits = (byte)(Math.Log10((double)decimalValuePart) + 1);
-
-            // is Exponent positive (is abs value > 1)
-            bool blIsExpPositive = (numOfDigits > scale);
-
-            // exponent value. If exponent negative, exp value will be round-over as negative: -1=255. -2=254 etc
-            byte exp = (byte)(30 + numOfDigits - 1 - scale);
-            if (!blIsPositive) exp = (byte)(~exp & 0x3F);
-
-            // last digit for saving in new byte separate (if number is 29 digits long)
-            // if 29 digits then remove last digit (as it is stored on lastDigit variable)
-            byte lastDigit = 0;
-            if (numOfDigits == 29)
-            {
-                lastDigit = (byte)(decimalValuePart % 10);
-                decimalValuePart = Math.Floor(decimalValuePart / 10);
-            }
-
-            // if number of digits less than 28 then fill 0-s at the end to get the same size for all values
-            if (numOfDigits < 28) decimalValuePart *= (decimal)Math.Pow(10, 28 - numOfDigits);
-
-            // get bits again from New value
-            decArray = decimal.GetBits(decimalValuePart);
-
-            byte[] resultArray = new byte[BCNT_DECIMAL];
-
-            // if negative value then need to store number value in inverse
-            if (blIsPositive)
-            {
-                resultArray = new byte[BCNT_DECIMAL]
-                {
-                    (byte)(128 + (blIsExpPositive ? 64 : 0) + (exp & 0x3F)),
-                    (byte)(decArray[2] >> 24), (byte)(decArray[2] >> 16), (byte)(decArray[2] >> 8), (byte)decArray[2],
-                    (byte)(decArray[1] >> 24), (byte)(decArray[1] >> 16), (byte)(decArray[1] >> 8), (byte)decArray[1],
-                    (byte)(decArray[0] >> 24), (byte)(decArray[0] >> 16), (byte)(decArray[0] >> 8), (byte)decArray[0],
-                    (byte)((lastDigit << 3) + (byte)(scale >> 3)),
-                    (byte)((scale << 5) + numOfDigits)
-                };
-            }
+            // Larger coefficients can round up near a power of ten. Keep
+            // the historical Log10 thresholds for those stored keys.
+            int digits;
+            if ((bits[1] | bits[2]) == 0)
+                digits = SmallDecimalDigits((uint)bits[0]);
             else
             {
-                resultArray = new byte[BCNT_DECIMAL]
-                {
-                    (byte)((blIsExpPositive ? 0 : 64) + (exp & 0x3F)),
-                    (byte)(~decArray[2] >> 24), (byte)(~decArray[2] >> 16), (byte)(~decArray[2] >> 8), (byte)~decArray[2],
-                    (byte)(~decArray[1] >> 24), (byte)(~decArray[1] >> 16), (byte)(~decArray[1] >> 8), (byte)~decArray[1],
-                    (byte)(~decArray[0] >> 24), (byte)(~decArray[0] >> 16), (byte)(~decArray[0] >> 8), (byte)~decArray[0],
-                    (byte)((~lastDigit << 3) + (byte)(scale >> 3)),
-                    (byte)((scale << 5) + numOfDigits)
-                };
+                double magnitude = DecimalScale.UseNet8Rounding
+                    ? Net8DecimalCoefficient(bits) : (double)coefficient;
+                digits = (int)(Math.Log10(magnitude) + 1);
             }
+            int exponent = 29 + digits - scale;
+            int lastDigit = 0;
+            if (digits == 29)
+            {
+                lastDigit = (int)(coefficient % 10);
+                coefficient = Math.Floor(coefficient / 10);
+            }
+            else if (digits < 28)
+                coefficient *= DecimalScale.ByDigits[digits];
 
-            return resultArray;
+            decimal.GetBits(coefficient, bits);
+            int mask = negative ? -1 : 0;
+            int header = 128 | (digits > scale ? 64 : 0) | (exponent & 63);
+            output[0] = (byte)(header ^ mask);
+            BinaryPrimitives.WriteInt32BigEndian(output.Slice(1), bits[2] ^ mask);
+            BinaryPrimitives.WriteInt32BigEndian(output.Slice(5), bits[1] ^ mask);
+            BinaryPrimitives.WriteInt32BigEndian(output.Slice(9), bits[0] ^ mask);
+            output[13] = (byte)(((lastDigit ^ mask) << 3) | (scale >> 3));
+            output[14] = (byte)((scale << 5) | digits);
         }
 
         #endregion
@@ -2634,83 +2630,17 @@ namespace DBreeze.Utils
         #region "Decimal ?"
 
         /// <summary>
-        /// Converts  decimal? to sortable byte[16] 
+        /// Converts decimal? to sortable byte[16].
         /// </summary>
-        /// <param name="input"></param>
-        /// <returns></returns>
         public static byte[] To_16_bytes_array_BigEndian(this decimal? input)
         {
-            if (input == null)
-                return new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-
-            int[] decArray = decimal.GetBits((decimal)input);
-
-            // sign of value
-            bool blIsPositive = ((decArray[3] & 0x80000000) == 0);
-
-            // scale size (number of digits in fractal part)
-            byte scale = (byte)(decArray[3] >> 16);
-
-            // decimal part - value without decimal point
-            decimal decimalValuePart = new decimal(new int[4] { decArray[0], decArray[1], decArray[2], 0 });
-
-            // number of digits in decimal part
-            byte numOfDigits = (byte)(Math.Log10((double)decimalValuePart) + 1);
-
-            // is Exponent positive (is abs value > 1)
-            bool blIsExpPositive = (numOfDigits > scale);
-
-            // exponent value. If exponent negative, exp value will be round-over as negative: -1=255. -2=254 etc
-            byte exp = (byte)(30 + numOfDigits - 1 - scale);
-            if (!blIsPositive) exp = (byte)(~exp & 0x3F);
-
-            // last digit for saving in new byte separate (if number is 29 digits long)
-            // if 29 digits then remove last digit (as it is stored on lastDigit variable)
-            byte lastDigit = 0;
-            if (numOfDigits == 29)
+            byte[] result = new byte[BCNT_DECIMAL + 1];
+            if (input.HasValue)
             {
-                lastDigit = (byte)(decimalValuePart % 10);
-                decimalValuePart = Math.Floor(decimalValuePart / 10);
+                result[0] = 1;
+                WriteDecimal(input.Value, result.AsSpan(1));
             }
-
-            // if number of digits less than 28 then fill 0-s at the end to get the same size for all values
-            if (numOfDigits < 28) decimalValuePart *= (decimal)Math.Pow(10, 28 - numOfDigits);
-
-            // get bits again from New value
-            decArray = decimal.GetBits(decimalValuePart);
-
-            //byte[] resultArray = new byte[BCNT_DECIMAL];
-            byte[] resultArray = null;
-
-            // if negative value then need to store number value in inverse
-            if (blIsPositive)
-            {
-                resultArray = new byte[16]
-                {
-                    1,
-                    (byte)(128 + (blIsExpPositive ? 64 : 0) + (exp & 0x3F)),
-                    (byte)(decArray[2] >> 24), (byte)(decArray[2] >> 16), (byte)(decArray[2] >> 8), (byte)decArray[2],
-                    (byte)(decArray[1] >> 24), (byte)(decArray[1] >> 16), (byte)(decArray[1] >> 8), (byte)decArray[1],
-                    (byte)(decArray[0] >> 24), (byte)(decArray[0] >> 16), (byte)(decArray[0] >> 8), (byte)decArray[0],
-                    (byte)((lastDigit << 3) + (byte)(scale >> 3)),
-                    (byte)((scale << 5) + numOfDigits)
-                };
-            }
-            else
-            {
-                resultArray = new byte[16]
-                {
-                    1,
-                    (byte)((blIsExpPositive ? 0 : 64) + (exp & 0x3F)),
-                    (byte)(~decArray[2] >> 24), (byte)(~decArray[2] >> 16), (byte)(~decArray[2] >> 8), (byte)~decArray[2],
-                    (byte)(~decArray[1] >> 24), (byte)(~decArray[1] >> 16), (byte)(~decArray[1] >> 8), (byte)~decArray[1],
-                    (byte)(~decArray[0] >> 24), (byte)(~decArray[0] >> 16), (byte)(~decArray[0] >> 8), (byte)~decArray[0],
-                    (byte)((~lastDigit << 3) + (byte)(scale >> 3)),
-                    (byte)((scale << 5) + numOfDigits)
-                };
-            }
-
-            return resultArray;
+            return result;
         }
 
         #endregion
@@ -2840,6 +2770,11 @@ namespace DBreeze.Utils
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void Write_4_bytes_array_BigEndian(float input, Span<byte> output)
         {
+            // Non-finite values have no exponent field. Preserve the existing
+            // Single exception type without relying on Slice to reject them.
+            if (!float.IsFinite(input))
+                throw new ArgumentOutOfRangeException(nameof(input), "NaN and Infinity are not supported by DBreeze lexicographical indices.");
+
             float abs = Math.Abs(input);
 
             Span<byte> strBuffer = stackalloc byte[32];
@@ -2922,103 +2857,6 @@ namespace DBreeze.Utils
 
         #endregion //End of others to byte[]
 
-        /// <summary>
-        /// Truncates UTF-8 strign up to special maxSizeInBytes due to UTF-8 specification. 
-        /// </summary>
-        /// <param name="text"></param>
-        /// <param name="maxSizeInBytes"></param>
-        /// <returns></returns>
-        private static byte[] TruncateUTF8(string text, int maxSizeInBytes)
-        {
-            if (text == null)
-                return null;
-
-            byte[] bt = System.Text.Encoding.UTF8.GetBytes(text);
-
-            if (bt.Length <= maxSizeInBytes)
-                return bt;
-
-            //Last byte is represented with 1 byte (ASCII range character)
-            if (bt[maxSizeInBytes - 1] < 128)
-                return bt.Substring(0, maxSizeInBytes);
-
-            int toRemove = 0;
-
-            //computing how much to remove
-            for (int i = maxSizeInBytes - 1; i >= 0; i--)
-            {
-                toRemove++;
-
-                if ((bt[i] & 64) == 64)
-                {
-                    //Calculating quantity of higher bits
-                    int qb = 2;
-                    int b = 0x20;
-
-                    for (int j = 1; j < 5; j++)
-                    {
-                        if ((bt[i] & b) == b)
-                        {
-                            qb++;
-                            b >>= 1;
-                        }
-                        else
-                            break;
-                    }
-
-
-                    if (toRemove == qb)
-                        toRemove = 0;
-
-                    break;
-                }
-            }
-            return bt.Substring(0, maxSizeInBytes - toRemove);
-        }
-
-        //private static byte[] TruncateUTF8(string text, int maxSizeInBytes)
-        //{
-        //    if (text == null) return null;
-
-        //    byte[] bt = System.Text.Encoding.UTF8.GetBytes(text);
-        //    if (bt.Length <= maxSizeInBytes) return bt;
-
-        //    //Last byte is represented with 1 byte (ASCII range character)
-        //    if (bt[maxSizeInBytes - 1] < 128)
-        //        return bt.AsSpan(0, maxSizeInBytes).ToArray();
-
-        //    int toRemove = 0;
-
-        //    //computing how much to remove
-        //    for (int i = maxSizeInBytes - 1; i >= 0; i--)
-        //    {
-        //        toRemove++;
-
-        //        if ((bt[i] & 64) == 64)
-        //        {
-        //            //Calculating quantity of higher bits
-        //            int qb = 2;
-        //            int b = 0x20;
-
-        //            for (int j = 1; j < 5; j++)
-        //            {
-        //                if ((bt[i] & b) == b)
-        //                {
-        //                    qb++;
-        //                    b >>= 1;
-        //                }
-        //                else
-        //                    break;
-        //            }
-
-        //            if (toRemove == qb)
-        //                toRemove = 0;
-
-        //            break;
-        //        }
-        //    }
-        //    return bt.AsSpan(0, maxSizeInBytes - toRemove).ToArray();
-        //}
 
         #region "DB columns compatible strings"
 
@@ -3045,33 +2883,25 @@ namespace DBreeze.Utils
                     throw new Exception("Fixed Size must be minimum 4 for UTF-8 text");
 
             }
+            byte[] result = new byte[fixedSize + 2];
             if (value == null)
-                return UInt16.MaxValue.To_2_bytes_array_BigEndian().EnlargeByteArray_LittleEndian(fixedSize + 2);
-
-            byte[] text = null;
-
-            if (isASCII)
-                text = System.Text.Encoding.ASCII.GetBytes(value);
-            else
-                text = System.Text.Encoding.UTF8.GetBytes(value);
-
-            if (text.Length > fixedSize)
             {
-                //Truncating Text
-
-                if (isASCII)
-                {
-                    text = text.Substring(0, fixedSize);
-                }
-                else
-                {
-                    //Truncating UTF-8 text
-                    text = TruncateUTF8(value, fixedSize);
-                }
-
+                BinaryPrimitives.WriteUInt16BigEndian(result, ushort.MaxValue);
+                return result;
             }
 
-            return ((ushort)text.Length).To_2_bytes_array_BigEndian().Concat(text).EnlargeByteArray_LittleEndian(fixedSize + 2);
+            int written;
+            if (isASCII)
+            {
+                written = Encoding.ASCII.GetBytes(value.AsSpan(0, Math.Min(value.Length, fixedSize)), result.AsSpan(2));
+            }
+            else
+            {
+                // A short destination stops conversion before the first incomplete code point.
+                System.Text.Unicode.Utf8.FromUtf16(value, result.AsSpan(2), out _, out written);
+            }
+            BinaryPrimitives.WriteUInt16BigEndian(result, (ushort)written);
+            return result;
         }
 
         /// <summary>
@@ -3086,15 +2916,11 @@ namespace DBreeze.Utils
             if (value == null || value.Length < 2)
                 return null;
 
-            ushort size = (new byte[] { value[0], value[1] }).To_UInt16_BigEndian();
-
-            if (size == UInt16.MaxValue)
-                return null;
-
-            if (isASCII)
-                return System.Text.Encoding.ASCII.GetString(value.Substring(2, (int)size));
-            else
-                return System.Text.Encoding.UTF8.GetString(value.Substring(2, (int)size));
+            ushort size = BinaryPrimitives.ReadUInt16BigEndian(value);
+            if (size == ushort.MaxValue) return null;
+            Encoding encoding = isASCII ? Encoding.ASCII : Encoding.UTF8;
+            if (value.Length == 2) throw new ArgumentNullException("bytes");
+            return encoding.GetString(value.AsSpan(2, Math.Min((int)size, value.Length - 2)));
         }
 
         #endregion
@@ -3122,7 +2948,43 @@ namespace DBreeze.Utils
         {
             if (dBytes == null || dBytes.Length == 0) return String.Empty;
             if (string.IsNullOrEmpty(replaceWith)) return BitConverter.ToString(dBytes);
-            return ("-" + BitConverter.ToString(dBytes)).Replace("-", replaceWith).Trim();
+            int leading = replaceWith.AsSpan().TrimStart().Length;
+            int length = checked(leading + 2 + (dBytes.Length - 1) * (2 + replaceWith.Length));
+            return string.Create(length, (dBytes, replaceWith, leading), static (dest, state) =>
+            {
+                const string hex = "0123456789ABCDEF";
+                if (state.replaceWith.Length == 1)
+                {
+                    char ch = state.replaceWith[0];
+                    int p = 0;
+                    if (state.leading != 0) dest[p++] = ch;
+                    byte first = state.dBytes[0];
+                    dest[p++] = hex[first >> 4];
+                    dest[p++] = hex[first & 15];
+                    for (int i = 1; i < state.dBytes.Length; i++)
+                    {
+                        byte b = state.dBytes[i];
+                        dest[p++] = ch;
+                        dest[p++] = hex[b >> 4];
+                        dest[p++] = hex[b & 15];
+                    }
+                    return;
+                }
+                ReadOnlySpan<char> separator = state.replaceWith;
+                int count = state.leading;
+                foreach (byte value in state.dBytes)
+                {
+                    if (count != 0)
+                    {
+                        separator.Slice(separator.Length - count).CopyTo(dest);
+                        dest = dest.Slice(count);
+                    }
+                    dest[0] = hex[value >> 4];
+                    dest[1] = hex[value & 15];
+                    dest = dest.Slice(2);
+                    count = separator.Length;
+                }
+            });
         }
 
         /// <summary>
@@ -3374,51 +3236,20 @@ namespace DBreeze.Utils
         }
 
         /// <summary>
-        /// Extracts 1 bit
-        /// Returns: {0} -> null
-        /// Returns: {0,0,0,0} -> null
-        /// Returns: {254} -> {253}
-        /// Returns: {1} -> {0}
-        /// Returns: {121,456} -> {121,455}
-        /// Returns: {121,0} -> {120,255}
+        /// Subtracts one from an unsigned big-endian number, preserving its byte width.
+        /// Returns null for a null, empty or all-zero input.
         /// </summary>
-        /// <param name="bt"></param>
-        /// <returns></returns>
         public static byte[] BytesAction_GoOneBitDown_NoArrayGrow_BigEndian(this byte[] bt)
         {
-            if (bt == null || bt.Length == 0) return null;
+            int i = bt.AsSpan().LastIndexOfAnyExcept((byte)0);
+            if (i < 0) return null;
 
-            int btLen = bt.Length;
-            bt = bt.RemoveLeadingElement(0);
-
-            if (bt.Length == 0) return null;
-            if (bt.Length == 1 && bt[0] == 0) return null;
-
-            byte[] ret = new byte[btLen];
-            bool toExtract = true;
-
-            for (int i = bt.Length - 1; i >= 0; i--)
-            {
-                if (toExtract)
-                {
-                    if (i == 0 && bt[i] == 0) return null;
-
-                    if (bt[i] == 0)
-                    {
-                        ret[i] = 255;
-                    }
-                    else
-                    {
-                        toExtract = false;
-                        ret[i] = (byte)(bt[i] - 1);
-                    }
-                }
-                else
-                {
-                    ret[i] = bt[i];
-                }
-            }
-            return ret;
+            // Borrow through trailing zeros without shifting the most significant bytes.
+            byte[] result = GC.AllocateUninitializedArray<byte>(bt.Length);
+            bt.AsSpan(0, i).CopyTo(result);
+            result[i] = (byte)(bt[i] - 1);
+            result.AsSpan(i + 1).Fill(byte.MaxValue);
+            return result;
         }
 
         /// <summary>
@@ -3545,8 +3376,10 @@ namespace DBreeze.Utils
                     return (ptr[0] | ptr[1] | ptr[2] | ptr[3] | ptr[4] | ptr[5] | ptr[6]) == 0;
                 case 2:      //65 KB
                     return (ptr[0] | ptr[1]) == 0;
+                case 1:
+                    return ptr[0] == 0;
                 default:
-                    return ptr._ByteArrayEquals(new byte[DefaultPointerLen]);
+                    return ptr.Length == DefaultPointerLen && !ptr.AsSpan().ContainsAnyExcept((byte)0);
             }
         }
 

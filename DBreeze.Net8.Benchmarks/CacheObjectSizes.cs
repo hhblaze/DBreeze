@@ -34,7 +34,10 @@ internal static class CacheObjectSizes
         Type keyType = CacheType("CommittedReadNodeCacheKey"), entryType = CacheType("CommittedReadNodeCacheEntry");
         object key = Activator.CreateInstance(keyType, Flags, null, new object[] { 0L, 1UL }, null)!;
         ulong[] links = new ulong[257];
-        Func<object> image = Factory(CacheType("CommittedReadNode").GetConstructors(Flags).Single(), links);
+        var nodeCtor = CacheType("CommittedReadNode").GetConstructors(Flags).Single();
+        Func<object> image = nodeCtor.GetParameters().Length == 1
+            ? Factory(nodeCtor, links)
+            : Factory(nodeCtor, 1UL, 0, links);
         object node = image();
         Func<object> entry = Factory(entryType.GetConstructors(Flags).Single(), null, key, node);
         Type dictionaryNode = typeof(ConcurrentDictionary<,>).GetNestedType("Node", BindingFlags.NonPublic)!.MakeGenericType(keyType, entryType);

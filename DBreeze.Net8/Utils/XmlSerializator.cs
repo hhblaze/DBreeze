@@ -62,51 +62,50 @@ public class OrderItem
     {
 #if NETFRAMEWORK || NETCOREAPP3_1 || NETSTANDARD2_1 || NET6FUNC || NETPORTABLE_1
 
-        // Serializer cache (critical for performance)
-        private static readonly ConcurrentDictionary<Type, XmlSerializer> _serializerCache
-            = new ConcurrentDictionary<Type, XmlSerializer>();
+        private static readonly ConcurrentDictionary<Type, Lazy<XmlObjectContract>> Contracts = new();
 
-        private static XmlSerializer GetSerializer(Type type)
+        private static XmlObjectContract GetContract(Type type)
         {
-            XmlSerializer serializer;
-            if (!_serializerCache.TryGetValue(type, out serializer))
-            {
-                serializer = new XmlSerializer(type);
-                serializer = _serializerCache.GetOrAdd(type, serializer);
-            }
-            return serializer;
+            // Publish one contract even when several threads first use a model together.
+            if (!Contracts.TryGetValue(type, out var contract))
+                contract = Contracts.GetOrAdd(type, static t => new Lazy<XmlObjectContract>(() => new XmlObjectContract(t)));
+            return contract.Value;
         }
 
-        /// <summary>
-        /// High-performance XML serialization
-        /// </summary>
+        private static readonly XmlWriterSettings WriterSettings = new XmlWriterSettings
+        {
+            OmitXmlDeclaration = true,
+            Encoding = Encoding.UTF8,
+            Indent = false,
+            // A literal CR would be normalized to LF by the XML reader.
+            NewLineHandling = NewLineHandling.Entitize
+        };
+
         internal static string SerializeXml(this object obj)
         {
             if (obj is null)
                 throw new ArgumentNullException(nameof(obj));
 
-            var serializer = GetSerializer(obj.GetType());
-
-            var settings = new XmlWriterSettings
+            Type type = obj.GetType();
+            using var sw = new StringWriter();
+            using (var writer = XmlWriter.Create(sw, WriterSettings))
             {
-                OmitXmlDeclaration = true,
-                Encoding = Encoding.UTF8,
-                Indent = false
-            };
-
-            using (var sw = new StringWriter())
-            {
-                using (var writer = XmlWriter.Create(sw, settings))
+                // Older readers ignore whitespace-only text without xml:space.
+                if (obj is string text && text.Length != 0 && String.IsNullOrWhiteSpace(text))
                 {
-                    serializer.Serialize(writer, obj);
-#if !NETPORTABLE
-                writer.Close();
-#endif
+                    writer.WriteStartElement("string");
+                    writer.WriteAttributeString("xml", "space", null, "preserve");
+                    writer.WriteString(text);
+                    writer.WriteEndElement();
                 }
-
-                return sw.ToString();
+                else if (TemporalXml<DateOnly>.Handles(type))
+                    TemporalXml<DateOnly>.Write(writer, obj);
+                else if (TemporalXml<TimeOnly>.Handles(type))
+                    TemporalXml<TimeOnly>.Write(writer, obj);
+                else
+                    GetContract(type).Write(writer, obj);
             }
-
+            return sw.ToString();
         }
 #endif
 
@@ -128,34 +127,20 @@ public class OrderItem
 
 #if NETFRAMEWORK || NETCOREAPP3_1 || NETSTANDARD2_1 || NET6FUNC || NETPORTABLE_1
 
-        ///// <summary>
-        ///// High-performance XML deserialization
-        ///// </summary>
-        //public static T DeserializeXml<T>(this string xml)
-        //{
-        //    if (string.IsNullOrWhiteSpace(xml))
-        //        throw new ArgumentException("XML input is null or empty.", nameof(xml));
-
-        //    var serializer = GetSerializer(typeof(T));
-
-        //    using var sr = new StringReader(xml);
-        //    var result = serializer.Deserialize(sr);
-
-        //    return (T)result!;
-        //}
-
         internal static T DeserializeXml<T>(this string xml)
         {
             if (string.IsNullOrWhiteSpace(xml))
                 throw new ArgumentException("XML input is null or empty.", nameof(xml));
 
-            var serializer = GetSerializer(typeof(T));
-
-            using (var sr = new StringReader(xml))
-            {
-                object result = serializer.Deserialize(sr);
-                return (T)result;
-            }
+            // Deserialize(TextReader) drops whitespace-only text before the
+            // serializer can tell a string value from indentation.
+            using var sr = new StringReader(xml);
+            using var reader = XmlReader.Create(sr);
+            if (TemporalXml<DateOnly>.Handles(typeof(T)))
+                return (T)TemporalXml<DateOnly>.Read(reader, typeof(T));
+            if (TemporalXml<TimeOnly>.Handles(typeof(T)))
+                return (T)TemporalXml<TimeOnly>.Read(reader, typeof(T));
+            return (T)GetContract(typeof(T)).Read(reader);
         }
 #endif
 

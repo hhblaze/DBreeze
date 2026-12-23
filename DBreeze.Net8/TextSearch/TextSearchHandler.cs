@@ -23,7 +23,14 @@ namespace DBreeze.TextSearch
     /// </summary>
     internal class TextSearchHandler
     {
-        public bool InsertWasPerformed = false;
+        private bool _hasEdits;
+        private bool _indexUpdateIncomplete;
+
+        private void EnsureIndexUpdateComplete()
+        {
+            if (_indexUpdateIncomplete)
+                throw new InvalidOperationException("DBreeze.TextSearch: incomplete index update. Roll back the transaction before continuing.");
+        }
         Transaction tran = null;
         Dictionary<string, HashSet<uint>> defferedDocIds = new Dictionary<string, HashSet<uint>>();
 
@@ -260,47 +267,40 @@ namespace DBreeze.TextSearch
             {
                 iId = r1.Value;
 
-                //Getting old searchables for this document                
-                byte[] oldSrch = its.srch.Select<byte[], byte[]>(CreateSearchablesKey(iId, 0), true).Value;
-                HashSet<string> oldSearchables = GetSearchablesFromByteArray_AsHashSet(oldSrch,
-                    its.Encryption > 0 ? tran._transactionUnit.TransactionsCoordinator._engine.Configuration.TextSearchConfig.TextEncryptor : null
-                    ); //always instantiated hashset
-
-                switch (iMode)
+                // Replacement supplies the whole set. Only an apparent no-op
+                // needs to check whether a different set is still pending.
+                if (iMode == eInsertMode.Insert)
                 {
-                    case eInsertMode.Insert:
-                        if (oldSearchables.SetEquals(pST))
-                            return; //Going out, nothing to insert
+                    byte[] current = its.srch.Select<byte[], byte[]>(CreateSearchablesKey(iId, 0), true).Value;
+                    var words = GetSearchablesFromByteArray_AsHashSet(current,
+                        its.Encryption > 0 ? tran._transactionUnit.TransactionsCoordinator._engine.Configuration.TextSearchConfig.TextEncryptor : null);
+                    if (words.SetEquals(pST) && !ReadPending(tableName, its, iId).Exists)
+                        return;
 
-                        foreach (string word in pST)
-                        {
-                            sbPs.Append(word);
-                            sbPs.Append(' ');
-                        }
-                        break;
-                    case eInsertMode.Append:
-                    case eInsertMode.Remove:
+                    foreach (string word in pST)
+                        sbPs.Append(word).Append(' ');
+                }
+                else
+                {
+                    // Append and remove must compose with edits in this batch
+                    // and with an earlier writer's deferred replacement.
+                    var pending = ReadPending(tableName, its, iId);
+                    byte[] basis = pending.Exists ? pending.Value :
+                        its.srch.Select<byte[], byte[]>(CreateSearchablesKey(iId, 0), true).Value;
+                    var words = GetSearchablesFromByteArray_AsHashSet(basis,
+                        its.Encryption > 0 ? tran._transactionUnit.TransactionsCoordinator._engine.Configuration.TextSearchConfig.TextEncryptor : null);
 
-                        if (iMode == eInsertMode.Append && oldSearchables.IsSupersetOf(pST))
-                            return;
-                        if (iMode == eInsertMode.Remove && !oldSearchables.Overlaps(pST))
-                            return;
+                    bool changed = false;
+                    foreach (string word in pST)
+                        changed |= iMode == eInsertMode.Append ? words.Add(word) : words.Remove(word);
+                    if (!changed)
+                    {
+                        if (pending.Exists) Schedule(tableName, its, iId, deferredIndexing);
+                        return;
+                    }
 
-                        foreach (var ew in pST)
-                        {
-                            if (iMode == eInsertMode.Append)
-                                oldSearchables.Add(ew);
-                            else
-                                oldSearchables.Remove(ew);
-                        }
-
-                        foreach (var el in oldSearchables)
-                        {
-                            sbPs.Append(el);
-                            sbPs.Append(' ');
-                        }
-
-                        break;
+                    foreach (string word in words)
+                        sbPs.Append(word).Append(' ');
                 }
             }
             else
@@ -327,27 +327,43 @@ namespace DBreeze.TextSearch
                 }
             }
 
-            this.InsertWasPerformed = true;
-
-            //Inserting into affected table
-            if (!deferredIndexing)
-                its.ChangedDocIds.Add(iId);
-            else
-            {
-                if (!defferedDocIds.ContainsKey(tableName))
-                    defferedDocIds[tableName] = new HashSet<uint>();
-
-                defferedDocIds[tableName].Add((uint)iId);
-            }
-
-            //Inserting searchables to be indexed            
             its.srch.Insert<byte[], byte[]>(CreateSearchablesKey(iId, 1),
                 GetByteArrayFromSearchbles(sbPs.ToString(),
-                its.Encryption > 0 ? tran._transactionUnit.TransactionsCoordinator._engine.Configuration.TextSearchConfig.TextEncryptor : null
-                ));
+                    its.Encryption > 0 ? tran._transactionUnit.TransactionsCoordinator._engine.Configuration.TextSearchConfig.TextEncryptor : null));
+            Schedule(tableName, its, iId, deferredIndexing);
         }
 
+        private Row<byte[], byte[]> ReadPending(string tableName, ITS its, int id)
+        {
+            // Only this batch can have changed its pending row since commit.
+            // Look up other IDs through the cached read root, so a miss does
+            // not force the writer to flush and rebuild its generation map.
+            bool local = its.ChangedDocIds.Contains(id) ||
+                (defferedDocIds.Count != 0 && defferedDocIds.TryGetValue(tableName, out var ids) &&
+                    ids.Contains((uint)id));
+            return its.srch.Select<byte[], byte[]>(CreateSearchablesKey(id, 1), !local);
+        }
 
+        // A document has one pending row. The final edit determines which
+        // path consumes that row, without cancelling work for other IDs.
+        private void Schedule(string tableName, ITS its, int id, bool deferred)
+        {
+            _hasEdits = true;
+            if (deferred)
+            {
+                its.ChangedDocIds.Remove(id);
+                if (!defferedDocIds.TryGetValue(tableName, out var ids))
+                    defferedDocIds.Add(tableName, ids = new HashSet<uint>());
+                ids.Add((uint)id);
+            }
+            else
+            {
+                if (defferedDocIds.Count != 0 && defferedDocIds.TryGetValue(tableName, out var ids) &&
+                    ids.Remove((uint)id) && ids.Count == 0)
+                    defferedDocIds.Remove(tableName);
+                its.ChangedDocIds.Add(id);
+            }
+        }
 
         internal class WordInDocs
         {
@@ -363,32 +379,70 @@ namespace DBreeze.TextSearch
             /// Processed
             /// </summary>
             public bool Processed { get; set; } = false;
+            internal bool IsNew;
             /// <summary>
             /// Unzipped WABI
             /// </summary>
             public byte[] wahArray { get; set; } = null;          
         }        
 
-        /// <summary>
-        /// Started only in case if InsertWasPerformed in deffered or not deffered way
-        /// </summary>
-        public void BeforeCommit()
+        internal static WordInDocs ReadWordReference(byte[] value) =>
+            WordAt(ReadPosition(value));
+
+        private static WordInDocs WordAt(ulong position) =>
+            new WordInDocs { BlockId = (uint)(position >> 32), NumberInBlock = (uint)position };
+
+        private static ulong ReadPosition(byte[] value)
         {
-            this.DoIndexing(this.tran,this.itbls);  //Do start indexing inside of commit            
+            // Historical readers use the first eight bytes and preserve any suffix.
+            if (value == null || value.Length < 8)
+                throw new InvalidDataException("DBreeze.TextSearch: incomplete word-to-block reference");
+
+            ulong position = BinaryPrimitives.ReadUInt64BigEndian(value);
+            if ((position >> 32) == 0 || (uint)position == 0)
+                throw new InvalidDataException("DBreeze.TextSearch: word references are one-based");
+            return position;
         }
 
-        /// <summary>
-        ///  Started only in case if InsertWasPerformed in deffered or not deffered way
-        /// </summary>
-        public void AfterCommit()
+        internal static WABI ReadBitmap(Dictionary<uint, byte[]> block, WordInDocs word)
+        {
+            bool exists = block.TryGetValue(word.NumberInBlock, out byte[] value);
+            // A new word needs a free slot, an existing reference needs a stored slot.
+            if (exists == word.IsNew)
+                throw new InvalidDataException($"DBreeze.TextSearch: inconsistent bitmap slot {word.BlockId}/{word.NumberInBlock}");
+            return new WABI(value);
+        }
+
+        internal void BeforeCommit()
+        {
+            // An interrupted update may have consumed pending rows before
+            // saving the corresponding bitmaps. Rollback discards this handler.
+            EnsureIndexUpdateComplete();
+            // After a successful update, a retry of the storage commit is safe.
+            if (_hasEdits)
+            {
+                _indexUpdateIncomplete = true;
+                DoIndexing(tran, itbls);
+                _indexUpdateIncomplete = false;
+                _hasEdits = false;
+            }
+
+            // Even a no-op edit can have acquired nested table handles.
+            // Deferred IDs stay separate until the coordinator succeeds.
+            itbls.Clear();
+        }
+
+        internal Dictionary<string, HashSet<uint>> PendingText =>
+            defferedDocIds.Count == 0 ? null : defferedDocIds;
+
+        internal void AfterCommit()
         {
             bool startIndexer = false;
             //Trying start deffered indexer in parallel thread for text search.
             if (defferedDocIds.Count > 0)
             {
-                tran._transactionUnit.TransactionsCoordinator._engine.DeferredIndexer.Add(defferedDocIds);
+                // The queue row was committed together with the affected tables.
                 defferedDocIds.Clear();
-                //tran._transactionUnit.TransactionsCoordinator._engine.DeferredIndexer.StartDefferedIndexing();
                 startIndexer = true;
             }
 
@@ -510,19 +564,12 @@ namespace DBreeze.TextSearch
                     if (!wordExists && !createIfMissing)
                         return null;
 
-                    var definition = migratedDefinition ?? new WordInDocs();
+                    WordInDocs definition;
                     if (wordExists)
-                    {
-                        if (migratedDefinition == null)
-                        {
-                            if (wordValue == null || wordValue.Length < 8)
-                                throw new InvalidDataException("DBreeze.TextSearch: invalid word-to-block reference");
-                            definition.BlockId = ReadUInt32BigEndian(wordValue, 0);
-                            definition.NumberInBlock = ReadUInt32BigEndian(wordValue, 4);
-                        }
-                    }
+                        definition = migratedDefinition ?? ReadWordReference(wordValue);
                     else
                     {
+                        definition = new WordInDocs { IsNew = true };
                         its.numberInBlock = checked(its.numberInBlock + 1);
                         if (its.numberInBlock > (uint)wordsPerBlock)
                         {
@@ -545,14 +592,21 @@ namespace DBreeze.TextSearch
                 int[] changedDocumentIds = new int[its.ChangedDocIds.Count];
                 its.ChangedDocIds.CopyTo(changedDocumentIds);
                 Array.Sort(changedDocumentIds);
+                bool consumed = false;
 
                 for (int documentIndex = 0; documentIndex < changedDocumentIds.Length; documentIndex++)
                 {
                     int docId = changedDocumentIds[documentIndex];
-                    byte[] currentKey = CreateSearchablesKey(docId, 0);
+                    // Journal entries identify a document, not a particular
+                    // revision. An earlier batch may already have consumed it.
                     byte[] pendingKey = CreateSearchablesKey(docId, 1);
+                    var pending = its.srch.Select<byte[], byte[]>(pendingKey);
+                    if (!pending.Exists) continue;
+                    consumed = true;
+
+                    byte[] currentKey = CreateSearchablesKey(docId, 0);
                     byte[] oldSrch = its.srch.Select<byte[], byte[]>(currentKey).Value;
-                    byte[] newSrch = its.srch.Select<byte[], byte[]>(pendingKey).Value;
+                    byte[] newSrch = pending.Value;
                     HashSet<string> oldWords = GetSearchablesFromByteArray_AsHashSet(oldSrch, encryptor);
                     HashSet<string> newWords = GetSearchablesFromByteArray_AsHashSet(newSrch, encryptor);
 
@@ -575,6 +629,9 @@ namespace DBreeze.TextSearch
                     its.srch.Insert<byte[], byte[]>(currentKey, newSrch);
                 }
 
+                // A replay of already applied work must not advance the
+                // indexing timestamp. Keep the existing empty-table setup.
+                if (!consumed && changedDocumentIds.Length != 0) continue;
                 FlushNewWordReferences(its.words, newWordReferences, encryptor);
 
                 var orderedChanges = new List<KeyValuePair<string, WordChange>>(changes);
@@ -608,10 +665,7 @@ namespace DBreeze.TextSearch
                         LoadBlock(its.blocks, loadedBlockId, migratedBlock, block, out loadedBlockCapacity);
                     }
 
-                    byte[] compressedBitmap;
-                    WABI bitmap = block.TryGetValue(definition.NumberInBlock, out compressedBitmap)
-                        ? new WABI(compressedBitmap)
-                        : new WABI();
+                    WABI bitmap = ReadBitmap(block, definition);
                     bitmap.Add(entry.Value.AddTo, true);
                     bitmap.Add(entry.Value.RemoveFrom, false);
 
@@ -656,13 +710,18 @@ namespace DBreeze.TextSearch
             return result;
         }
 
-        static void LoadBlock(NestedTable blocks, uint blockId, byte[] prefetched, Dictionary<uint, byte[]> block, out int existingCapacity)
+        internal static void LoadBlock(NestedTable blocks, uint blockId, byte[] prefetched, Dictionary<uint, byte[]> block, out int existingCapacity)
         {
             block.Clear();
             byte[] stored = prefetched ?? blocks.Select<uint, byte[]>(blockId).Value;
             existingCapacity = stored == null ? 0 : stored.Length;
             if (stored == null)
                 return;
+            DecodeBlock(stored, block);
+        }
+
+        static void DecodeBlock(byte[] stored, Dictionary<uint, byte[]> block)
+        {
             if (stored.Length < 4)
                 throw new InvalidDataException("DBreeze.TextSearch: invalid bitmap block header");
 
@@ -833,7 +892,7 @@ namespace DBreeze.TextSearch
                     exactEnd += exactStart;
                 int exactLength = exactEnd - exactStart;
                 if (exactLength >= containsMinimalLength)
-                    words.Add(exactText.Slice(exactStart, exactLength).ToString().ToLower());
+                    words.Add(StoredWord(exactText.Slice(exactStart, exactLength)));
                 exactStart = exactEnd + 1;
             }
 
@@ -868,15 +927,52 @@ namespace DBreeze.TextSearch
             return words;
         }
 
+        // Match the UTF-8 representation used for both pending and indexed words.
+        // Leave valid pairs intact. Only malformed input or a split chunk needs repair.
+        static string StoredWord(ReadOnlySpan<char> value)
+        {
+            string word = value.ToString().ToLower();
+            int first = word.AsSpan().IndexOfAnyInRange('\uD800', '\uDFFF');
+            if (first < 0)
+                return word;
+
+            for (int i = first; i < word.Length; i++)
+            {
+                if (!char.IsSurrogate(word[i]))
+                    continue;
+                if (char.IsSurrogatePair(word, i))
+                    i++;
+                else
+                    return string.Create(word.Length, (word, i), static (result, state) =>
+                    {
+                        state.word.AsSpan().CopyTo(result);
+                        for (int j = state.i; j < result.Length; j++)
+                        {
+                            if (char.IsSurrogatePair(state.word, j))
+                                j++;
+                            else if (char.IsSurrogate(result[j]))
+                                result[j] = '\uFFFD';
+                        }
+                    });
+            }
+            return word;
+        }
+
         static void AddWordAndSuffixes(SortedSet<string> words, ReadOnlySpan<char> value, int minimalLength)
         {
             if (value.Length < minimalLength)
                 return;
 
-            string word = value.ToString().ToLower();
+            string word = StoredWord(value);
+            words.Add(word);
             int suffixCount = word.Length - minimalLength;
-            for (int i = 0; i <= suffixCount; i++)
-                words.Add(i == 0 ? word : word.Substring(i));
+            for (int i = 1; i <= suffixCount; i++)
+            {
+                // Suffix offsets count UTF-16 units, including the second unit of a pair.
+                words.Add(char.IsLowSurrogate(word[i])
+                    ? string.Concat("\uFFFD", word.AsSpan(i + 1))
+                    : word.Substring(i));
+            }
         }
 
              
@@ -1057,6 +1153,8 @@ namespace DBreeze.TextSearch
             var oldCurrentBlock = tran.Select<int, uint>(oldTableName, 11);
             var oldNumberInBlock= tran.Select<int, uint>(oldTableName, 12);
 
+            EnsureIndexUpdateComplete();
+            _indexUpdateIncomplete = true;
             // ── Write nested tables into the new (encrypted) table ───────────────
             NestedTable newE2i    = tran.InsertTable<byte>(newTableName, 1, 0);
             NestedTable newI2e    = tran.InsertTable<byte>(newTableName, 2, 0);
@@ -1093,10 +1191,23 @@ namespace DBreeze.TextSearch
             // 4. Copy bitmap blocks as-is
             //    Blocks contain WAH-compressed bitmaps keyed by internal integer positions — no word text inside.
             var migratedBlocks = new Dictionary<uint, byte[]>();
+            var positions = new HashSet<ulong>();
+            var block = new Dictionary<uint, byte[]>();
             foreach (var row in oldBlocks.SelectForward<uint, byte[]>())
             {
-                newBlocks.Insert<uint, byte[]>(row.Key, row.Value);
-                migratedBlocks[row.Key] = row.Value;
+                // Check the copied slots once per block, even with no pending edits.
+                byte[] stored = row.Value;
+                if (stored == null)
+                    throw new InvalidDataException("DBreeze.TextSearch: missing source bitmap block");
+                block.Clear();
+                DecodeBlock(stored, block);
+                foreach (var slot in block)
+                {
+                    WABI.ValidateStored(slot.Value);
+                    positions.Add(((ulong)row.Key << 32) | slot.Key);
+                }
+                newBlocks.Insert<uint, byte[]>(row.Key, stored);
+                migratedBlocks[row.Key] = stored;
             }
 
             // 5. Migrate searchables (key 3): re-encrypt the plain-text word list per document.
@@ -1126,17 +1237,18 @@ namespace DBreeze.TextSearch
             // 6. Migrate word index (key 20): re-key each entry using encrypted byte[] key.
             //    Old table: Insert<string, byte[]>(word, blockRef)
             //    New table: Insert<byte[], byte[]>(encryptor.TextEncrypt(word), blockRef)
-            var migratedWords = new Dictionary<string, WordInDocs>(StringComparer.Ordinal);
+            // Only pending work needs the full word lookup after the copy.
+            var migratedWords = pendingDocumentIds.Count == 0
+                ? null : new Dictionary<string, WordInDocs>(StringComparer.Ordinal);
             foreach (var row in oldWords.SelectForward<string, byte[]>())
             {
-                newWords.Insert<byte[], byte[]>(encryptor.TextEncrypt(row.Key), row.Value);
-                if (row.Value == null || row.Value.Length < 8)
-                    throw new InvalidDataException("DBreeze.TextSearch: invalid word-to-block reference during migration");
-                migratedWords[row.Key] = new WordInDocs
-                {
-                    BlockId = ReadUInt32BigEndian(row.Value, 0),
-                    NumberInBlock = ReadUInt32BigEndian(row.Value, 4),
-                };
+                byte[] reference = row.Value;
+                ulong position = ReadPosition(reference);
+                if (!positions.Remove(position))
+                    throw new InvalidDataException($"DBreeze.TextSearch: missing or duplicate source slot {position >> 32}/{(uint)position}");
+                newWords.Insert<byte[], byte[]>(encryptor.TextEncrypt(row.Key), reference);
+                if (migratedWords != null)
+                    migratedWords[row.Key] = WordAt(position);
             }
 
             // A pending row is not part of the copied bitmap yet. Index it now so the migrated
@@ -1159,6 +1271,7 @@ namespace DBreeze.TextSearch
                 tablesToIndex.Add(newTableName, migratedTable);
                 DoIndexing(tran, tablesToIndex);
             }
+            _indexUpdateIncomplete = false;
         }
 
     }//eoc

@@ -28,11 +28,13 @@ namespace DBreeze.Storage
         /// </summary>
         public ushort POINTER_LENGTH = 5;
 
+        internal const ushort DefaultRootSize = 64;
+
         /// <summary>
         /// For internal needs
         /// Quantity of bytes which reside ROOT_NODE
         /// </summary>
-        internal ushort ROOT_SIZE = 64;
+        internal ushort ROOT_SIZE = DefaultRootSize;
 
         /// <summary>
         /// For internal needs.

@@ -3,6 +3,8 @@ using DBreeze.DataTypes;
 using DBreeze.LianaTrie;
 using DBreeze.Storage;
 using DBreeze.Transactions;
+using System.Buffers.Binary;
+using System.Reflection;
 using System.Security.Cryptography;
 
 internal static class LianaTrieRegressionTests
@@ -132,9 +134,144 @@ internal static class LianaTrieRegressionTests
         }
     }
 
+    internal static void DiskLazyPointReadBoundsShortKeyProbes()
+    {
+        const string table = "point-short-keys";
+        string folder = Path.Combine(DatabaseTestRoot,
+            nameof(DiskLazyPointReadBoundsShortKeyProbes), Guid.NewGuid().ToString("N"));
+        try
+        {
+            byte[][] keys =
+            {
+                new byte[] { 0x20, 1, 2, 3 }, new byte[] { 0x21, 1, 2, 3 },
+                CreatePrefixKey(0x40, 99), CreatePrefixKey(0x41, 99),
+                CreatePrefixKey(0x40, 100), CreatePrefixKey(0x41, 100),
+                CreatePrefixKey(0x40, 101), CreatePrefixKey(0x41, 101),
+            };
+            byte[][] values = keys.Select((_, index) =>
+                Enumerable.Repeat((byte)(index + 1), 256).ToArray()).ToArray();
+            string path;
+            using (var seedEngine = new DBreezeEngine(folder))
+            {
+                using (var seed = seedEngine.GetTransaction())
+                {
+                    for (int index = 0; index < keys.Length; index++)
+                        seed.Insert(table, keys[index], values[index]);
+                    seed.Commit();
+                }
+
+                // Shortening a value in place changes its record to protocol 1.
+                using var shorten = seedEngine.GetTransaction();
+                for (int index = 1; index < keys.Length; index += 2)
+                {
+                    values[index] = values[index][..192];
+                    shorten.Insert(table, keys[index], values[index]);
+                }
+                shorten.Commit();
+                path = seedEngine.Scheme.GetTablePathFromTableName(table);
+            }
+
+            byte[] file = File.ReadAllBytes(path);
+            using var engine = new DBreezeEngine(folder);
+            using var read = engine.GetTransaction();
+            read.ValuesLazyLoadingIsOn = true;
+            Row<byte[], byte[]> Select(byte[] key) => read.Select<byte[], byte[]>(table, key);
+            for (int index = keys.Length - 1; index >= 0; index--)
+            {
+                var row = Select(keys[index]);
+                Assert(row.Exists, $"Point key {index} is missing.");
+                AssertSequenceEqual(keys[index], row.Key, $"Point key {index}.");
+                AssertSequenceEqual(values[index], row.Value, $"Point value {index}.");
+                int offset = checked((int)BinaryPrimitives.ReadUInt64BigEndian(row.LinkToValue));
+                AssertEqual((byte)(index % 2), file[offset], $"Stored protocol for key {index}.");
+            }
+
+            foreach (byte[] absent in new[]
+            {
+                new byte[] { 0x20, 1, 2, 4 }, new byte[] { 0x21, 1, 2, 4 },
+                keys[0][..3], keys[1][..3], keys[2][..98], keys[3][..98],
+                Append(keys[6], 1), Append(keys[7], 1),
+            })
+                Assert(!Select(absent).Exists, $"Unexpected point key {Format(absent)}.");
+
+            var pending = new[] { Select(keys[0]), Select(keys[1]) };
+            byte[] replacement = Enumerable.Repeat((byte)0xA7, 128).ToArray();
+            Task.Factory.StartNew(() =>
+            {
+                using var write = engine.GetTransaction();
+                write.Insert(table, keys[0], replacement);
+                write.Insert(table, keys[1], replacement);
+                write.Commit();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+                .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+
+            for (int index = 0; index < pending.Length; index++)
+            {
+                AssertSequenceEqual(pending[index].LinkToValue, Select(keys[index]).LinkToValue,
+                    $"Update must keep the original link for key {index}.");
+                AssertSequenceEqual(replacement, pending[index].Value,
+                    $"First value access after a committed in-place update for key {index}.");
+            }
+
+            AssertMappedShortKeyProbe(read, table, keys[0]);
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, true);
+        }
+
+        static byte[] CreatePrefixKey(byte first, int length)
+        {
+            var key = new byte[length];
+            key[0] = first;
+            return key;
+        }
+    }
+
+    private static void AssertMappedShortKeyProbe(Transaction read, string table, byte[] key)
+    {
+        const int mappedReads = 8;
+        const int mappedBytes = 9;
+        const int mappedFallbacks = 10;
+        const int longestRecordHeader = 11;
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        Type diagnostics = typeof(DBreezeEngine).Assembly.GetType(
+            "DBreeze.Storage.CommittedReadDiagnostics", throwOnError: true);
+        var isEnabled = (Func<bool>)diagnostics.GetMethod("IsEnabled", flags).CreateDelegate(typeof(Func<bool>));
+        var setEnabled = (Action<bool>)diagnostics.GetMethod("SetEnabled", flags).CreateDelegate(typeof(Action<bool>));
+        var getDiagnostics = (Func<long[]>)diagnostics.GetMethod("GetDiagnostics", flags).CreateDelegate(typeof(Func<long[]>));
+
+        // Warm the generation path so the count covers the key probe alone.
+        Assert(read.Select<byte[], byte[]>(table, key).Exists, "Short key is missing before measurement.");
+        bool wasEnabled = isEnabled();
+        setEnabled(true);
+        try
+        {
+            long[] start = getDiagnostics();
+            var row = read.Select<byte[], byte[]>(table, key);
+            long[] end = getDiagnostics();
+            Assert(row.Exists, "Short key is missing during measurement.");
+            long reads = end[mappedReads] - start[mappedReads];
+            // A committed read can use the buffered fallback when mapping is unavailable.
+            if (reads == 0 && end[mappedFallbacks] > start[mappedFallbacks])
+                return;
+            AssertEqual(1L, reads, "Expected one mapped key probe.");
+            long copied = end[mappedBytes] - start[mappedBytes];
+            int limit = longestRecordHeader + key.Length;
+            Assert(copied > 0 && copied <= limit,
+                $"Mapped key probe copied {copied} bytes, expected at most {limit}.");
+        }
+        finally
+        {
+            setEnabled(wasEnabled);
+        }
+    }
+
     internal static void TraversalContractMatchesReferenceModel()
     {
         AssertEmptyTraversalContract();
+        CheckFullScanNodeOrder();
 
         byte[][] keys =
         {
@@ -540,14 +677,23 @@ internal static class LianaTrieRegressionTests
         {
             using var transaction = engine.GetTransaction();
             transaction.ValuesLazyLoadingIsOn = lazyLoading;
-            AssertThrows<IndexOutOfRangeException>(() =>
-                transaction.SelectForwardStartFrom<byte[], byte[]>(table, Array.Empty<byte>(), true).ToArray());
-            AssertThrows<IndexOutOfRangeException>(() =>
-                transaction.SelectBackwardStartFrom<byte[], byte[]>(table, Array.Empty<byte>(), true).ToArray());
-            AssertThrows<IndexOutOfRangeException>(() =>
-                transaction.SelectForwardSkipFrom<byte[], byte[]>(table, Array.Empty<byte>(), 0).ToArray());
-            AssertThrows<IndexOutOfRangeException>(() =>
-                transaction.SelectBackwardSkipFrom<byte[], byte[]>(table, Array.Empty<byte>(), 0).ToArray());
+            byte[] empty = Array.Empty<byte>();
+            AssertEqual("[],[01]", Keys(transaction.SelectForwardStartFrom<byte[], byte[]>(table, empty, true)),
+                "ForwardStartFrom(empty, inclusive).");
+            AssertEqual("[01]", Keys(transaction.SelectForwardStartFrom<byte[], byte[]>(table, empty, false)),
+                "ForwardStartFrom(empty, exclusive).");
+            AssertEqual("[]", Keys(transaction.SelectBackwardStartFrom<byte[], byte[]>(table, empty, true)),
+                "BackwardStartFrom(empty, inclusive).");
+            AssertEqual("", Keys(transaction.SelectBackwardStartFrom<byte[], byte[]>(table, empty, false)),
+                "BackwardStartFrom(empty, exclusive).");
+            AssertEqual("[01]", Keys(transaction.SelectForwardSkipFrom<byte[], byte[]>(table, empty, 0)),
+                "ForwardSkipFrom(empty, 0).");
+            AssertEqual("", Keys(transaction.SelectForwardSkipFrom<byte[], byte[]>(table, empty, 1)),
+                "ForwardSkipFrom(empty, 1).");
+            AssertEqual("", Keys(transaction.SelectBackwardSkipFrom<byte[], byte[]>(table, empty, 0)),
+                "BackwardSkipFrom(empty, 0).");
+            AssertEqual("", Keys(transaction.SelectBackwardSkipFrom<byte[], byte[]>(table, empty, 1)),
+                "BackwardSkipFrom(empty, 1).");
             AssertEqual(0,
                 transaction.SelectForwardStartsWith<byte[], byte[]>(table, Array.Empty<byte>()).Count(),
                 "ForwardStartsWith(empty) must remain empty.");
@@ -561,6 +707,9 @@ internal static class LianaTrieRegressionTests
                 transaction.SelectBackwardStartsWithClosestToPrefix<byte[], byte[]>(table, Array.Empty<byte>()).Count(),
                 "BackwardClosestPrefix(empty) must remain empty.");
         }
+
+        static string Keys(IEnumerable<Row<byte[], byte[]>> rows) =>
+            String.Join(",", rows.Select(row => "[" + Convert.ToHexString(row.Key) + "]"));
     }
 
     private static void AssertReadVisibilityForAlternativeTraversals(DBreezeEngine engine, byte[] prefix)
@@ -2052,6 +2201,53 @@ internal static class LianaTrieRegressionTests
     }
 
     private static string Format(byte[] value) => value == null ? "<null>" : Convert.ToHexString(value);
+
+    private static void CheckFullScanNodeOrder()
+    {
+        foreach (ushort width in new ushort[] { 4, 5, 6, 7, 8 })
+        {
+            using var config = new DBreezeConfiguration { Storage = DBreezeConfiguration.eStorage.MEMORY };
+            var storage = new StorageLayer("1001", new TrieSettings { POINTER_LENGTH = width }, config);
+            using var trie = new LTrie(storage);
+            byte[][] keys = { Array.Empty<byte>(), new byte[] { 0 }, new byte[] { 128 }, new byte[] { 255 } };
+            var links = new byte[keys.Length][];
+            for (int i = keys.Length - 1; i >= 0; --i)
+                links[i] = trie.Add(keys[i], new byte[] { (byte)(10 + i) });
+            trie.Commit();
+
+            void Check()
+            {
+                foreach (bool cached in new[] { true, false })
+                foreach (bool lazy in new[] { true, false })
+                {
+                    // Advance past every link before reading any values.
+                    var rows = trie.IterateForward(cached, lazy).ToArray();
+                    Assert(rows.Length == keys.Length, "Full scan lost a prefix or returned a reserved slot.");
+                    for (int i = 0; i < keys.Length; i++)
+                    {
+                        AssertSequenceEqual(keys[i], rows[i].Key, "Full scan changed key order.");
+                        AssertSequenceEqual(links[i], rows[i].LinkToValue, "Full scan reused a pointer.");
+                        AssertSequenceEqual(new byte[] { (byte)(10 + i) }, rows[i].GetFullValue(cached),
+                            "Full scan lost a value after advancing.");
+                    }
+                }
+            }
+
+            Check();
+            // The on-disk order is not a precondition. Swap two complete links
+            // in the isolated MEMORY image, without changing their destinations.
+            byte[] root = new LTrieRootNode(trie).LinkToZeroNode;
+            int start = 2 + width, stride = width + 2;
+            byte[] data = storage.Table_Read(false, root, start + 3 * stride);
+            Assert(data.Length == start + 3 * stride && data[start] == 0 &&
+                data[start + stride] == 128 && data[start + 2 * stride] == 255, "Unexpected test node.");
+            for (int j = 0; j < stride; j++)
+                (data[start + j], data[start + 2 * stride + j]) = (data[start + 2 * stride + j], data[start + j]);
+            storage.Table_WriteByOffset(root, data);
+            storage.Commit();
+            Check();
+        }
+    }
 
     private sealed class LexicographicByteComparer : IComparer<byte[]>
     {

@@ -1,0 +1,135 @@
+<Project>
+  <PropertyGroup>
+    <AssemblyName>DBreeze</AssemblyName>
+    <DefineConstants>$(DefineConstants);DBREEZE_REMOTE_RECOVERY;DBREEZE_BOUND_CONFIGURATION;DBREEZE_BISER_DATES;DBREEZE_STREAM_END;DBREEZE_BISER_JSON;DBREEZE_OBJECT_INDEX;DBREEZE_VECTOR_CYCLES;DBREEZE_JOURNAL_STORAGE;DBREEZE_BISER_UNSIGNED;DBREEZE_BISER_CURSOR;DBREEZE_WABI_QUERY;DBREEZE_MULTIKEY;DBREEZE_UTILITY_BOUNDS;DBREEZE_EXCEPTION_FACTORY</DefineConstants>
+    <RootNamespace>DBreeze</RootNamespace>
+    <SignAssembly>True</SignAssembly>
+    <AssemblyOriginatorKeyFile>..\..\Keys\jahdrosigning.snk</AssemblyOriginatorKeyFile>
+    <Copyright>Copyright © dbreeze.tiesky.com / Alex Solovyov (hhblaze@gmail.com) / Ivars Sudmalis 2012</Copyright>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <DBreezeCompatibilityConstants>NET40;NET50;NET6FUNC;NET6_0;NETCOREAPP;NETCOREAPP1_0;NETCOREAPP2_0</DBreezeCompatibilityConstants>
+    <DefineConstants>$(DefineConstants);$(DBreezeCompatibilityConstants)</DefineConstants>
+    <OutputPath>bin\Release\</OutputPath>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
+    <DBreezeCompatibilityConstants>NET40;NET6FUNC;NETCOREAPP1_0;NETCOREAPP2_0</DBreezeCompatibilityConstants>
+    <DefineConstants>$(DefineConstants);$(DBreezeCompatibilityConstants)</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(DBreezeDurabilityTestHooks)' == 'true'">
+    <DefineConstants>$(DefineConstants);DBREEZE_DURABILITY_TEST_HOOKS</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Relative to DBreeze.Net8 in both projects. Other links below are relative to each project. -->
+    <Compile Remove="$(DBreezeSourceRoot)Storage\Backup\Backup.cs" />
+    <Compile Remove="$(DBreezeSourceRoot)Storage\Backup\BackupRestorer.cs" />
+    <Compile Remove="$(DBreezeSourceRoot)Storage\RemoteInstance\**\*.cs" />
+    <Compile Remove="$(DBreezeSourceRoot)KNNSearch\**" />
+    <EmbeddedResource Remove="$(DBreezeSourceRoot)KNNSearch\**" />
+    <None Remove="$(DBreezeSourceRoot)KNNSearch\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\DBreeze\Storage\Backup\Backup.cs" Link="Storage\Backup\Backup.cs" />
+    <Compile Include="..\DBreeze\Storage\Backup\BackupRestorer.cs" Link="Storage\Backup\BackupRestorer.cs" />
+    <Compile Include="..\DBreeze\Storage\RemoteInstance\*.cs" Link="Storage\RemoteInstance\%(Filename)%(Extension)" />
+    <Compile Include="..\DBreeze\Storage\DurabilityTestHooks.cs" Link="Storage\DurabilityTestHooks.cs" />
+    <Compile Include="..\DBreeze\Transactions\TransactionJournalPayloadCodec.cs" Link="Transactions\TransactionJournalPayloadCodec.cs" />
+    <Compile Remove="$(DBreezeSourceRoot)Utils\AsyncOperations.cs" />
+    <Compile Remove="$(DBreezeSourceRoot)Utils\BytesProcessing_old.cs" />
+    <Compile Remove="$(DBreezeSourceRoot)VectorLayer\VectorMath.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+        <Compile Include="..\DBreeze.Net5\Utils\MultiKeyConcurrentSortedDictionary.cs" Link="Utils\MultiKeyConcurrentSortedDictionary.cs" />
+        <Compile Include="..\DBreeze.NetStandard\Utils\Compression.cs" Link="Utils\Compression.cs" />
+        <Compile Include="..\DBreeze\DataTypes\Row.cs">
+      <Link>DataTypes\Row.cs</Link>
+    </Compile>
+        <Compile Include="..\DBreeze\Engine\DBreezeConfiguration.cs" Link="Engine\DBreezeConfiguration.cs" />
+    <Compile Include="..\DBreeze\Exceptions\DBreezeException.cs">
+      <Link>Exceptions\DBreezeException.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\LianaTrie\Iterations\Backward.cs">
+      <Link>LianaTrie\Iterations\Backward.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\LianaTrie\Iterations\Forward.cs">
+      <Link>LianaTrie\Iterations\Forward.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\LianaTrie\NestedTables\NestedTable.cs">
+      <Link>LianaTrie\NestedTables\NestedTable.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\LianaTrie\NestedTables\NestedTableInternal.cs">
+      <Link>LianaTrie\NestedTables\NestedTableInternal.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\Objects\DBreezeIndex.cs">
+      <Link>Objects\DBreezeIndex.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\Objects\DBreezeObject.cs">
+      <Link>Objects\DBreezeObject.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\Storage\IStorage.cs">
+      <Link>Storage\IStorage.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\Storage\RISR.cs">
+      <Link>Storage\RISR.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\Storage\TrieSettings.cs">
+      <Link>Storage\TrieSettings.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\TextSearch\SBlock.cs">
+      <Link>TextSearch\SBlock.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\TextSearch\TextSearchTable.cs">
+      <Link>TextSearch\TextSearchTable.cs</Link>
+    </Compile>
+    <Compile Include="..\DBreeze\Utils\Biser.cs" Link="Utils\Biser.cs" />
+    <Compile Include="..\DBreeze\Utils\BiserDecoder.cs" Link="Utils\BiserDecoder.cs" />
+    <Compile Include="..\DBreeze\Utils\BiserEncoder.cs" Link="Utils\BiserEncoder.cs" />
+    <Compile Include="..\DBreeze\Utils\BiserJsonDecoder.cs" Link="Utils\BiserJsonDecoder.cs" />
+    <Compile Include="..\DBreeze\Utils\BiserJsonEncoder.cs" Link="Utils\BiserJsonEncoder.cs" />
+    <Compile Include="..\DBreeze\Utils\BiserJsonSettings.cs" Link="Utils\BiserJsonSettings.cs" />
+    <Compile Include="..\DBreeze\Utils\FastRandom.cs" Link="Utils\FastRandom.cs" />
+    <Compile Include="..\DBreeze\Utils\MultiKeyDictionary.cs" Link="Utils\MultiKeyDictionary.cs" />
+    <Compile Include="..\DBreeze\Utils\MultiKeyDictionaryTyped.cs" Link="Utils\MultiKeyDictionaryTyped.cs" />
+    <Compile Include="..\DBreeze\Utils\MultiKeySortedDictionaryTyped.cs" Link="Utils\MultiKeySortedDictionaryTyped.cs" />
+    <Compile Include="..\DBreeze\Utils\ValueTupleDeconstructor.cs" Link="Utils\ValueTupleDeconstructor.cs" />
+    <Compile Include="..\DBreeze\VectorLayer\HNSW\HNSW.Composer.cs" Link="VectorLayer\HNSW\HNSW.Composer.cs" />
+    <Compile Include="..\DBreeze\VectorLayer\HNSW\ReverseComparer.cs" Link="VectorLayer\HNSW\ReverseComparer.cs" />
+    <Compile Include="..\DBreeze\VectorLayer\HNSW\SmallWorld.Caches.cs" Link="VectorLayer\HNSW\SmallWorld.Caches.cs" />
+    <Compile Include="..\DBreeze\VectorLayer\HNSW\SmallWorld.cs" Link="VectorLayer\HNSW\SmallWorld.cs" />
+    <Compile Include="..\DBreeze\VectorLayer\HNSW\SmallWorld.Graph.cs" Link="VectorLayer\HNSW\SmallWorld.Graph.cs" />
+    <Compile Include="..\DBreeze\VectorLayer\HNSW\SmallWorld.Node.cs" Link="VectorLayer\HNSW\SmallWorld.Node.cs" />
+    <Compile Include="..\DBreeze\VectorLayer\HNSW\SmallWorld.Storage.cs" Link="VectorLayer\HNSW\SmallWorld.Storage.cs" />
+    <Compile Include="..\DBreeze\VectorLayer\HNSW\SmallWorld.Utils.cs" Link="VectorLayer\HNSW\SmallWorld.Utils.cs" />
+    <Compile Include="..\DBreeze\VectorLayer\HNSW\TurboQuantParams.cs" Link="VectorLayer\HNSW\TurboQuantParams.cs" />
+    <Compile Include="..\DBreeze\VectorLayer\HNSW\VectorTran.cs" Link="VectorLayer\HNSW\VectorTran.cs" />
+
+  </ItemGroup>
+
+  <ItemGroup>
+    <Folder Include="VectorLayer\HNSW\" />
+  </ItemGroup>
+
+  <Target Name="ValidateModernSourceIsolation" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_ForbiddenModernLegacyLink Include="@(Compile)"
+        Condition="('%(Compile.Link)' == 'LianaTrie\LianaTrie.cs' Or
+                    '%(Compile.Link)' == 'LianaTrie\LTrieRootNode.cs' Or
+                    '%(Compile.Link)' == 'Storage\StorageLayer.cs') And
+                   '%(Compile.FullPath)' != '$([MSBuild]::NormalizePath($(MSBuildThisFileDirectory), %(Compile.Link)))'" />
+    </ItemGroup>
+    <Error
+      Condition="$([System.Text.RegularExpressions.Regex]::IsMatch(';$(DBreezeCompatibilityConstants);', ';NET(8|11)(_0(_OR_GREATER)?|_OR_GREATER);'))"
+      Text="DBreezeCompatibilityConstants must not contain a NET8 or NET11 target-framework symbol." />
+    <Error
+      Condition="'@(_ForbiddenModernLegacyLink)' != ''"
+      Text="Modern-specific sources must be owned by DBreeze.Net8, not linked from the legacy DBreeze project: @(_ForbiddenModernLegacyLink, ', ')." />
+  </Target>
+
+</Project>

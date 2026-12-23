@@ -120,17 +120,38 @@ namespace DBreeze.Utils
                 return this;
             }
 
+#if DBREEZE_BISER_UNSIGNED
+            private const long JsIntegerLimit = 999_999_999_999_999L;
+
+            private static Exception JsIntegerRangeError()
+            {
+                return new Exception("Biser.Encoder.JSAdd(long) value is out of range -999999999999999...999999999999999 ");
+            }
+#endif
+
             public Encoder JSAdd(long value)
             {
+#if DBREEZE_BISER_UNSIGNED
+                if (value > JsIntegerLimit || value < -JsIntegerLimit)
+                    throw JsIntegerRangeError();
+#else
                 if (value > 999999999999999 || value < -999999999999999)
                     throw new Exception("Biser.Encoder.JSAdd(long) value is out of range -999999999999999...999999999999999 ");
+#endif
 
                 Add(value);
                 return this;
             }
             public Encoder JSAdd(ulong value)
             {
+#if DBREEZE_BISER_UNSIGNED
+                // The JS stream uses signed ZigZag. Check the original value before narrowing.
+                if (value > (ulong)JsIntegerLimit)
+                    throw JsIntegerRangeError();
+                return Add((long)value);
+#else
                 return JSAdd((long)value);
+#endif
             }
             public Encoder JSAdd(int value)
             {
@@ -142,10 +163,14 @@ namespace DBreeze.Utils
             }
             public Encoder JSAdd(DateTime value)
             {
+#if DBREEZE_BISER_DATES
+                return JSAdd(Dates.JsMilliseconds(value));
+#else
                 if (value.Kind != DateTimeKind.Utc)
                     return JSAdd(Convert.ToInt64(value.ToUniversalTime().Subtract(new DateTime(1970, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds));
                 return JSAdd(Convert.ToInt64(value
                     .Subtract(new DateTime(1970, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds));
+#endif
             }
             public Encoder JSAdd(float value)
             {

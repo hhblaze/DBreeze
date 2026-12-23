@@ -22,14 +22,11 @@ namespace DBreeze.Utils
         /// <returns></returns>
         public static string ReverseString(this string input)
         {
-            Span<char> buffer = stackalloc char[input.Length];
-
-            for (int i = 0; i < input.Length; i++)
+            return string.Create(input.Length, input, static (dest, source) =>
             {
-                buffer[i] = input[input.Length - 1 - i];
-            }
-
-            return new string(buffer);
+                source.AsSpan().CopyTo(dest);
+                dest.Reverse();
+            });
         }
 
         /// <summary>
@@ -108,6 +105,39 @@ namespace DBreeze.Utils
         {
             if (input == null || replaceWith == null || replaceWith.Count < 1)
                 return input;
+
+            // No cached rules: callers can change the dictionary between calls.
+            if (replaceWith.Count == 1)
+            {
+                using var it = replaceWith.GetEnumerator();
+                it.MoveNext();
+                var rule = it.Current;
+                if (rule.Key.Length != 0)
+                    return input.Replace(rule.Key, rule.Value, StringComparison.Ordinal);
+            }
+            if (replaceWith.Count == 2)
+            {
+                using var it = replaceWith.GetEnumerator();
+                it.MoveNext();
+                var a = it.Current;
+                it.MoveNext();
+                var b = it.Current;
+                if (a.Key.Length == 1 && b.Key.Length == 1 && a.Value?.Length == 1 && b.Value?.Length == 1)
+                {
+                    int start = input.AsSpan().IndexOfAny(a.Key[0], b.Key[0]);
+                    if (start < 0) return input;
+                    return string.Create(input.Length, (input, start, a, b), static (dest, state) =>
+                    {
+                        state.input.AsSpan(0, state.start).CopyTo(dest);
+                        for (int i = state.start; i < dest.Length; i++)
+                        {
+                            char c = state.input[i];
+                            dest[i] = c == state.a.Key[0] ? state.a.Value[0]
+                                    : c == state.b.Key[0] ? state.b.Value[0] : c;
+                        }
+                    });
+                }
+            }
 
             replaceWith = replaceWith.OrderByDescending(r => r.Key.Length).ToDictionary(r => r.Key, r => r.Value);
 

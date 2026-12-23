@@ -337,8 +337,12 @@ internal static class StorageContractSuite
     {
         Type type = typeof(StorageLayer).Assembly.GetType("DBreeze.Storage.BufferedWriteSet", true);
         object writeSet = Activator.CreateInstance(type, true);
-        MethodInfo add = type.GetMethod("Add", BindingFlags.Instance | BindingFlags.NonPublic);
-        MethodInfo overlay = type.GetMethod("Overlay", BindingFlags.Instance | BindingFlags.NonPublic);
+        // Modern storage also has a private Add(Segment). Exercise the byte-array
+        // overload shared by the old and current implementations.
+        const BindingFlags methods = BindingFlags.Instance | BindingFlags.NonPublic;
+        Type[] parameters = { typeof(long), typeof(byte[]) };
+        MethodInfo add = type.GetMethod("Add", methods, null, parameters, null);
+        MethodInfo overlay = type.GetMethod("Overlay", methods, null, parameters, null);
         PropertyInfo count = type.GetProperty("Count", BindingFlags.Instance | BindingFlags.NonPublic);
         PropertyInfo item = type.GetProperty("Item", BindingFlags.Instance | BindingFlags.NonPublic);
         PropertyInfo operations = type.GetProperty("WriteOperations", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -386,6 +390,38 @@ internal static class StorageContractSuite
         overlay.Invoke(writeSet, new object[] { 0L, complete });
         StorageTestSupport.AssertBytes(oracle, complete, "BufferedWriteSet final view differs from oracle.");
         AssertSortedNonOverlapping(writeSet, count, item);
+
+        // Older targets predate snapshot pages. When present, overwrite the source
+        // after every call, split a saved segment and reuse the set after Clear.
+        MethodInfo snapshot = type.GetMethod("AddSnapshot", methods, null, parameters, null);
+        if (snapshot != null)
+        {
+            MethodInfo clear = type.GetMethod("Clear", methods, null, Type.EmptyTypes, null);
+            StorageTestSupport.Assert(clear != null, "Snapshot storage must support Clear.");
+            clear.Invoke(writeSet, null);
+            try
+            {
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    byte[] data = StorageTestSupport.Bytes(96, 1607 + pass);
+                    byte[] expected = (byte[])baseline.Clone();
+                    int start = 10 + pass * 256;
+                    AddModelWrite(writeSet, snapshot, expected, start, data);
+                    Array.Clear(data, 0, data.Length);
+                    byte[] patch = StorageTestSupport.Bytes(16, 1610 + pass);
+                    AddModelWrite(writeSet, snapshot, expected, start + 24, patch);
+                    Array.Clear(patch, 0, patch.Length);
+                    byte[] actual = (byte[])baseline.Clone();
+                    overlay.Invoke(writeSet, new object[] { 0L, actual });
+                    StorageTestSupport.AssertBytes(expected, actual, "Caller edits changed a saved write or Clear left old bytes.");
+                    AssertSortedNonOverlapping(writeSet, count, item);
+                    clear.Invoke(writeSet, null);
+                    StorageTestSupport.Assert((int)count.GetValue(writeSet, null) == 0 &&
+                        (int)operations.GetValue(writeSet, null) == 0, "Clear must reset both segment and operation counts.");
+                }
+            }
+            finally { clear.Invoke(writeSet, null); }
+        }
     }
 
     private static void AddModelWrite(object writeSet, MethodInfo add, byte[] oracle, int offset, byte[] data)

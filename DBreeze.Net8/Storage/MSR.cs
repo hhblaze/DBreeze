@@ -31,26 +31,129 @@ namespace DBreeze.Storage
         /// </summary>
         readonly BufferedWriteSet _randBuf = new BufferedWriteSet();
 
-        /// <summary>
-        /// Record in rollback is characterized with 
-        /// </summary>
-        class RollbackRecord
+        // MEMORY uses Int32 addresses. The original bytes of each range are
+        // saved once, so both starts and exclusive ends are strictly ordered.
+        private readonly record struct RollbackRecord(int Start, int End, int SavedAt);
+
+        // Accessed only under lock_fs. A split moves at most one page of records
+        // plus references in the directory, even for out-of-order writes.
+        private sealed class RollbackIndex
         {
-            /// <summary>
-            /// offset in rollback file
-            /// </summary>
-            public long o { get; set; }
-            /// <summary>
-            /// Length in rollback file
-            /// </summary>
-            public int l { get; set; }
+            private const int PageSize = 128;
+            private readonly List<List<RollbackRecord>> _pages = new();
+            internal int Count { get; private set; }
+
+            internal void Clear()
+            {
+                if (Count == 0)
+                    return;
+                _pages[0].Clear();
+                _pages.RemoveRange(1, _pages.Count - 1);
+                Count = 0;
+            }
+
+            // First saved range ending after offset, or the append position.
+            internal (int Page, int Slot) Find(int offset)
+            {
+                int lo = 0, hi = _pages.Count;
+                if (Count == 0 || _pages[hi - 1][^1].End <= offset)
+                    return (hi, 0);
+
+                while (lo < hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (_pages[mid][^1].End <= offset)
+                        lo = mid + 1;
+                    else
+                        hi = mid;
+                }
+
+                int page = lo;
+                var records = _pages[page];
+                lo = 0;
+                hi = records.Count;
+                while (lo < hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (records[mid].End <= offset)
+                        lo = mid + 1;
+                    else
+                        hi = mid;
+                }
+                return (page, lo);
+            }
+
+            internal bool TryGet(int page, int slot, out RollbackRecord record)
+            {
+                if (page == _pages.Count)
+                {
+                    record = default;
+                    return false;
+                }
+                record = _pages[page][slot];
+                return true;
+            }
+
+            internal void Insert(int page, int slot, RollbackRecord range)
+            {
+                if (page == _pages.Count)
+                {
+                    if (page == 0)
+                        _pages.Add(new List<RollbackRecord>(4));
+                    else if (_pages[^1].Count == PageSize)
+                        _pages.Add(new List<RollbackRecord>(PageSize));
+                    _pages[^1].Add(range);
+                }
+                else
+                {
+                    var records = _pages[page];
+                    if (records.Count == PageSize)
+                    {
+                        const int half = PageSize / 2;
+                        var upper = records.GetRange(half, half);
+                        _pages.Insert(page + 1, upper);
+                        records.RemoveRange(half, half);
+                        if (slot >= half)
+                        {
+                            records = upper;
+                            slot -= half;
+                        }
+                    }
+                    records.Insert(slot, range);
+                }
+                Count++;
+            }
+
+            internal void Overlay(int offset, byte[] destination, MemoryStorage journal)
+            {
+                int end = offset + destination.Length;
+                var (page, slot) = Find(offset);
+                for (; page < _pages.Count; page++, slot = 0)
+                {
+                    var records = _pages[page];
+                    for (; slot < records.Count; slot++)
+                    {
+                        var range = records[slot];
+                        if (range.Start >= end)
+                            return;
+                        int start = Math.Max(offset, range.Start);
+                        int length = Math.Min(end, range.End) - start;
+                        journal.ReadInto(range.SavedAt + (start - range.Start),
+                            destination.AsSpan(start - offset, length));
+                    }
+                }
+            }
+
+            internal void Restore(MemoryTableData data, MemoryStorage journal)
+            {
+                byte[] original = journal.RawBuffer;
+                foreach (var page in _pages)
+                    foreach (var range in page)
+                        data.Overwrite(range.Start, original.AsSpan(range.SavedAt, range.End - range.Start));
+            }
         }
 
-        /// <summary>
-        /// Rollback cache
-        /// Key is offset in data file, value is corresponding offset and length in rollback file
-        /// </summary>
-        Dictionary<long, RollbackRecord> _rollbackCache = new Dictionary<long, RollbackRecord>();
+        private readonly RollbackIndex _rollbackCache = new();
 
         string _fileName = String.Empty;
 
@@ -71,7 +174,7 @@ namespace DBreeze.Storage
         internal long CommittedReadEpoch = 1;
 
 
-        MemoryStorage _fsData = null;
+        MemoryTableData _fsData = null;
         MemoryStorage _fsRollback = null;
         MemoryStorage _fsRollbackHelper = null;
         /// <summary>
@@ -201,12 +304,12 @@ namespace DBreeze.Storage
 
             try
             {
-                this._fsData = new MemoryStorage(1024 * 16, 1024 * 500, MemoryStorage.eMemoryExpandStartegy.FIXED_LENGTH_INCREASE);
+                this._fsData = new MemoryTableData();
                 this._fsRollback = new MemoryStorage(1024 * 16, 1024 * 128, MemoryStorage.eMemoryExpandStartegy.FIXED_LENGTH_INCREASE);
                 this._fsRollbackHelper = new MemoryStorage(8, 10, MemoryStorage.eMemoryExpandStartegy.FIXED_LENGTH_INCREASE);
 
                 //Writing root
-                this._fsData.Write_ToTheEnd(new byte[64]);
+                this._fsData.Append(new byte[64]);
 
                 eofData = this._fsData.EOF;
 
@@ -238,7 +341,7 @@ namespace DBreeze.Storage
         {
             using (AcquireWriteLock())
             {
-                _fsData.Clear(true);
+                _fsData.Clear();
                 _fsRollback.Clear(true);
                 _fsRollbackHelper.Clear(true);
 
@@ -249,7 +352,7 @@ namespace DBreeze.Storage
                 eofRollback = 0;
                 TransactionalCommitIsStarted = false;
 
-                _fsData.Write_ToTheEnd(new byte[64]);
+                _fsData.Append(new byte[64]);
                 eofData = _fsData.EOF;
                 Volatile.Write(ref _storageFixTimeTicks, DateTime.UtcNow.Ticks);
                 IsOperable = true;
@@ -267,24 +370,20 @@ namespace DBreeze.Storage
         {
             ArgumentNullException.ThrowIfNull(data);
 
-            long position = 0;
-            byte[] encodedPosition = null;
-
-            using (AcquireWriteLock())
-            {
-                position = _fsData.EOF;
-                encodedPosition = EncodePointer(position);
-                position = _fsData.Write_ToTheEnd(data);
-            }
-
-            return encodedPosition;
+            return Append(data);
         }
 
-        /// <summary>
-        /// 
-        /// </summary>
-        /// <param name="offset"></param>
-        /// <param name="data"></param>
+        internal byte[] Append(ReadOnlySpan<byte> data, ReadOnlySpan<byte> key = default,
+            ReadOnlySpan<byte> value = default)
+        {
+            using (AcquireWriteLock())
+            {
+                byte[] encodedPosition = EncodePointer(_fsData.EOF);
+                _fsData.Append(data, key, value);
+                return encodedPosition;
+            }
+        }
+
         public void Table_WriteByOffset(byte[] offset, byte[] data)
         {
             Table_WriteByOffset((long)offset.DynamicLength_To_UInt64_BigEndian(), data);
@@ -295,7 +394,10 @@ namespace DBreeze.Storage
         /// </summary>
         /// <param name="offset"></param>
         /// <param name="data"></param>
-        public void Table_WriteByOffset(long offset, byte[] data)
+        public void Table_WriteByOffset(long offset, byte[] data) =>
+            WriteByOffset(offset, data, copyInput: false);
+
+        internal void WriteByOffset(long offset, byte[] data, bool copyInput)
         {
             //DB RULE1. We cant update and go out of the end of file
             //!! both throw new Exception must be taken away after test
@@ -322,7 +424,10 @@ namespace DBreeze.Storage
                 }
 
 
-                _randBuf.Add(offset, data);
+                if (copyInput)
+                    _randBuf.AddSnapshot(offset, data);
+                else
+                    _randBuf.Add(offset, data);
                 usedBufferSize = checked(usedBufferSize + data.Length);
 
                 //if we are able to store data into buffer lets do it
@@ -371,8 +476,8 @@ namespace DBreeze.Storage
             for (int i = 0; i < _randBuf.Count; i++)
             {
                 ref readonly BufferedWriteSet.Segment segment = ref _randBuf.GetSegment(i);
-                _fsData.Write_ByOffset(checked((int)segment.Offset), segment.Buffer,
-                    segment.BufferOffset, segment.Length);
+                _fsData.Overwrite(checked((int)segment.Offset),
+                    segment.Buffer.AsSpan(segment.BufferOffset, segment.Length));
             }
 
             //No flush of data file, it will be done on Flush()                        
@@ -384,43 +489,39 @@ namespace DBreeze.Storage
 
         private bool PreserveRollbackRange(long dataOffset, int length)
         {
-            long end = checked(dataOffset + length);
-            long cursor = dataOffset;
+            int end = checked((int)(dataOffset + length));
+            int cursor = checked((int)dataOffset);
             bool appended = false;
-
             while (cursor < end)
             {
-                long coveredEnd = cursor;
-                long nextCoveredStart = end;
-                foreach (KeyValuePair<long, RollbackRecord> rollback in _rollbackCache)
+                var (page, slot) = _rollbackCache.Find(cursor);
+                int gapEnd = end;
+                if (_rollbackCache.TryGet(page, slot, out var saved))
                 {
-                    long rollbackEnd = rollback.Key + rollback.Value.l;
-                    if (rollback.Key <= cursor && rollbackEnd > coveredEnd)
-                        coveredEnd = rollbackEnd;
-                    else if (rollback.Key > cursor && rollback.Key < nextCoveredStart)
-                        nextCoveredStart = rollback.Key;
+                    if (saved.Start <= cursor)
+                    {
+                        cursor = saved.End;
+                        continue;
+                    }
+                    gapEnd = Math.Min(end, saved.Start);
                 }
 
-                if (coveredEnd > cursor)
-                {
-                    cursor = coveredEnd < end ? coveredEnd : end;
-                    continue;
-                }
-
-                int uncoveredLength = checked((int)(nextCoveredStart - cursor));
-                AppendRollbackRecord(cursor, uncoveredLength);
+                int savedAt = AppendRollbackRecord(cursor, gapEnd - cursor);
+                _rollbackCache.Insert(page, slot, new RollbackRecord(cursor, gapEnd, savedAt));
                 appended = true;
-                cursor = nextCoveredStart;
+                cursor = gapEnd;
             }
-
             return appended;
         }
 
-        private void AppendRollbackRecord(long dataOffset, int length)
+        private int AppendRollbackRecord(int dataOffset, int length)
         {
             int headerLength = 1 + DefaultPointerLen + 4;
-            byte[] original = _fsData.Read(checked((int)dataOffset), length);
-            byte[] record = GC.AllocateUninitializedArray<byte>(checked(headerLength + length));
+            if (DefaultPointerLen < sizeof(int) && (dataOffset >> (DefaultPointerLen * 8)) != 0)
+                throw new InvalidOperationException("Storage offset does not fit configured pointer length.");
+
+            int recordOffset = checked((int)eofRollback);
+            Span<byte> record = _fsRollback.ReserveWrite(recordOffset, checked(headerLength + length));
             record[0] = 1;
 
             ulong encodedOffset = (ulong)dataOffset;
@@ -429,21 +530,16 @@ namespace DBreeze.Storage
                 record[i] = (byte)encodedOffset;
                 encodedOffset >>= 8;
             }
-            if (encodedOffset != 0)
-                throw new InvalidOperationException("Storage offset does not fit configured pointer length.");
-
             uint encodedLength = (uint)length;
             int lengthOffset = 1 + DefaultPointerLen;
             record[lengthOffset] = (byte)(encodedLength >> 24);
             record[lengthOffset + 1] = (byte)(encodedLength >> 16);
             record[lengthOffset + 2] = (byte)(encodedLength >> 8);
             record[lengthOffset + 3] = (byte)encodedLength;
-            Buffer.BlockCopy(original, 0, record, headerLength, length);
+            _fsData.ReadInto(dataOffset, record.Slice(headerLength));
 
-            int recordOffset = checked((int)eofRollback);
-            _fsRollback.Write_ByOffset(recordOffset, record);
-            _rollbackCache.Add(dataOffset, new RollbackRecord { o = recordOffset + headerLength, l = length });
             eofRollback = checked((long)recordOffset + record.Length);
+            return recordOffset + headerLength;
         }
 
         /// <summary>
@@ -571,18 +667,8 @@ namespace DBreeze.Storage
                 return Array.Empty<byte>();
 
             byte[] committed = _fsData.Read((int)offset, committedLength);
-            if (_rollbackCache.Count == 0)
-                return committed;
-            foreach (KeyValuePair<long, RollbackRecord> rollback in _rollbackCache)
-            {
-                long rollbackEnd = rollback.Key + rollback.Value.l;
-                long resultEnd = offset + committed.Length;
-                if (rollback.Key >= resultEnd || rollbackEnd <= offset)
-                    continue;
-
-                byte[] rollbackData = _fsRollback.Read((int)rollback.Value.o, rollback.Value.l);
-                CopyIntersection(rollback.Key, rollbackData, offset, committed);
-            }
+            if (_rollbackCache.Count != 0)
+                _rollbackCache.Overlay((int)offset, committed, _fsRollback);
             return committed;
         }
 
@@ -609,19 +695,6 @@ namespace DBreeze.Storage
                 return 0;
             long available = length - offset;
             return available < count ? (int)available : count;
-        }
-
-        private static void CopyIntersection(long sourceOffset, byte[] source, long destinationOffset, byte[] destination)
-        {
-            long sourceEnd = sourceOffset + source.Length;
-            long destinationEnd = destinationOffset + destination.Length;
-            long copyStart = Math.Max(sourceOffset, destinationOffset);
-            long copyEnd = Math.Min(sourceEnd, destinationEnd);
-            if (copyStart >= copyEnd)
-                return;
-
-            Buffer.BlockCopy(source, (int)(copyStart - sourceOffset), destination,
-                (int)(copyStart - destinationOffset), (int)(copyEnd - copyStart));
         }
 
         #if false
@@ -861,6 +934,7 @@ namespace DBreeze.Storage
                 _rollbackCache.Clear();
 
                 eofData = this._fsData.EOF;
+                TransactionalCommitIsStarted = false;
             }
         }
 
@@ -918,22 +992,7 @@ namespace DBreeze.Storage
         /// <summary>
         /// 
         /// </summary>
-        public void TransactionalRollback()
-        {
-            try
-            {
-                using (AcquireWriteLock())
-                {
-                    RollbackCore();
-                    TransactionalCommitIsStarted = false;
-                }
-            }
-            catch (Exception ex)
-            {
-                IsOperable = false;
-                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.RESTORE_ROLLBACK_DATA_FAILED, _fileName, ex);
-            }
-        }
+        public void TransactionalRollback() => Rollback();
 
         /// <summary>
         /// Standard and transactional rollback
@@ -945,6 +1004,7 @@ namespace DBreeze.Storage
                 using (AcquireWriteLock())
                 {
                     RollbackCore();
+                    TransactionalCommitIsStarted = false;
                 }
             }
             catch (Exception ex)
@@ -967,12 +1027,7 @@ namespace DBreeze.Storage
             if (_rollbackCache.Count == 0)
                 return;
 
-            foreach (KeyValuePair<long, RollbackRecord> rollback in _rollbackCache)
-            {
-                byte[] rollbackData = _fsRollback.Read((int)rollback.Value.o, rollback.Value.l);
-                _fsData.Write_ByOffset((int)rollback.Key, rollbackData);
-            }
-
+            _rollbackCache.Restore(_fsData, _fsRollback);
             eofRollback = 0;
             _fsRollbackHelper.Write_ByOffset(0, eofRollback.To_8_bytes_array_BigEndian());
             unchecked { CommittedReadEpoch++; }

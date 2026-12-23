@@ -435,11 +435,10 @@
         </member>
         <member name="M:DBreeze.DataTypes.NestedTable.Technical_SetTable_OverwriteIsNotAllowed">
             <summary>
-            <para>After the end of transaction overwrite will be allowed again.</para>
-            <para>Concerns overwriting of values, trie search nodes and dataBlocks.</para>
-            <para>ref. documentation from [20130412]</para>
+            <para>Disables in-place updates of values, trie nodes and dynamic blocks.</para>
+            <para>In .NET 8, includes InsertPart and applies to a writable nested table while open
+            and until its transaction is disposed.</para>
             </summary>
-            <param name="isAllowed"></param>
         </member>
         <member name="M:DBreeze.DataTypes.NestedTable.InsertDictionary``3(``0,System.Collections.Generic.Dictionary{``1,``2},System.UInt32,System.Boolean)">
             <summary>
@@ -3745,12 +3744,12 @@
         </member>
         <member name="F:DBreeze.TextSearch.TextSearchTable.NoisyQuantity">
             <summary>
-            Default value is 1000
+            Limit dictionary entries visited per prefix in stored key order. Default is 1000.
             </summary>
         </member>
         <member name="F:DBreeze.TextSearch.TextSearchTable.SearchCriteriaIsNoisy">
             <summary>
-            
+            Set when a prefix reaches the limit, including an exact count match.
             </summary>
         </member>
         <member name="F:DBreeze.TextSearch.TextSearchTable.ExternalDocumentIdStart">
@@ -5830,7 +5829,7 @@
         </member>
         <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.EpochTime">
             <summary>
-            Unix Epoch Milliseconds. Fastest for both operations
+            Unix epoch delta in ticks, truncated to whole milliseconds and written as UInt64.
             </summary>
         </member>
         <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.Javascript">

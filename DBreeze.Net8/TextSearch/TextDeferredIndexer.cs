@@ -21,7 +21,7 @@ namespace DBreeze.TextSearch
     /// </summary>
     internal class TextDeferredIndexer : IDisposable
     {
-        private const string TableFileName = "_DBreezeTextIndexer";
+        internal const string TableFileName = "_DBreezeTextIndexer";
         private const int MaximalTextTasksPerRound = 10;
         private const int MaximalVectorsPerRound = 500;
 
@@ -66,14 +66,11 @@ namespace DBreeze.TextSearch
 
         private void OpenQueue()
         {
-            var settings = new TrieSettings
-            {
-                InternalTable = true
-            };
+            var settings = _engine.DBreezeSchema.AuxiliarySettings(TableFileName, out var mode);
             var storage = new StorageLayer(
                 Path.Combine(_engine.MainFolder, TableFileName),
                 settings,
-                _engine.Configuration);
+                _engine, mode: mode);
             _lTrie = new LTrie(storage)
             {
                 TableName = "DBreeze.TextIndexer"
@@ -123,6 +120,21 @@ namespace DBreeze.TextSearch
         /// <summary>
         /// Adds tables and their internal document IDs for parallel indexing of the Text Engine.
         /// </summary>
+        internal object SyncRoot => _sync;
+
+        internal static byte[] Encode(Dictionary<string, HashSet<uint>> ids) =>
+            Biser.Encode_DICT_PROTO_STRING_UINTHASHSET(ids, Compression.eCompressionMethod.NoCompression);
+
+        // Called with SyncRoot held through the journal decision and its removal.
+        internal LTrie StageText(byte[] payload)
+        {
+            ThrowIfNotAcceptingWork();
+            byte[] key = CreateUniqueKey(vectorTask: false);
+            DurabilityTestHooks.Hit("wabi.before-queue-row");
+            _lTrie.Add(key, payload);
+            return _lTrie;
+        }
+
         public void Add(Dictionary<string, HashSet<uint>> defferedDocIds)
         {
             Enqueue(defferedDocIds, vectorTask: false);
@@ -146,9 +158,7 @@ namespace DBreeze.TextSearch
             if (defferedDocIds == null || defferedDocIds.Count == 0)
                 return;
 
-            byte[] payload = DBreeze.Utils.Biser.Encode_DICT_PROTO_STRING_UINTHASHSET(
-                defferedDocIds,
-                Compression.eCompressionMethod.NoCompression);
+            byte[] payload = Encode(defferedDocIds);
 
             lock (_sync)
             {
@@ -475,14 +485,14 @@ namespace DBreeze.TextSearch
         {
             if (Volatile.Read(ref _disposed) != 0)
                 throw new ObjectDisposedException(nameof(TextDeferredIndexer));
-            if (Volatile.Read(ref _stopRequested) != 0)
+            if (Volatile.Read(ref _stopRequested) != 0 || !_engine.DBisOperable)
                 throw new InvalidOperationException("Deferred indexer is stopping.");
         }
 
         private bool IsStopping =>
             Volatile.Read(ref _stopRequested) != 0 ||
             Volatile.Read(ref _disposed) != 0 ||
-            _engine.Disposed;
+            _engine.Disposed || !_engine.DBisOperable;
 
         private enum WorkKind
         {

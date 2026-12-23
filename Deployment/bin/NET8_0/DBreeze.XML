@@ -59,14 +59,11 @@
             <summary>
             Internal
             </summary>
-            <param name="tran"></param>
         </member>
         <member name="M:DBreeze.DataStructures.DataAsTree.SetupWriteTables">
             <summary>
             Internal
             </summary>
-            <param name="tran"></param>
-            <param name="maximalSpeed"></param>
         </member>
         <member name="M:DBreeze.DataStructures.DataAsTree.CheckTransaction">
             <summary>
@@ -97,21 +94,6 @@
             <param name="parentId"></param>
             <returns></returns>
         </member>
-        <member name="M:DBreeze.DataStructures.DataAsTree.SetupValueRowFromNode(DBreeze.DataStructures.DataAsTree,System.Byte)">
-            <summary>
-            Internal
-            </summary>
-            <param name="node"></param>
-            <param name="protocolVersion"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.DataStructures.DataAsTree.SetupNodeFromRow(DBreeze.DataTypes.Row{System.Byte[],System.Byte[]})">
-            <summary>
-            Internal
-            </summary>
-            <param name="row"></param>
-            <returns></returns>
-        </member>
         <member name="M:DBreeze.DataStructures.DataAsTree.GetChildren">
             <summary>
             Reading all children nodes
@@ -124,7 +106,6 @@
             </summary>
             <param name="parentNodeId"></param>
             <param name="nodeId"></param>
-            <param name="tran"></param>
         </member>
         <member name="M:DBreeze.DataStructures.DataAsTree.RemoveNode(DBreeze.DataStructures.DataAsTree)">
             <summary>
@@ -136,32 +117,15 @@
         </member>
         <member name="M:DBreeze.DataStructures.DataAsTree.AddNodes(System.Collections.Generic.IEnumerable{DBreeze.DataStructures.DataAsTree})">
             <summary>
-            <para>Adding children to the node</para>
-            Table, storing data structure, must be in tran.SynchronizeTables list.
-            Then transaction must be Committed in the end by the programmer.
+            Adds or updates the nodes in one pass. Synchronize the tree table before writing.
+            If enumeration or validation fails, completed nodes remain in the transaction.
+            Roll back the transaction to discard the entire batch.
             </summary>
-            <param name="nodes">Nodes to add to current node</param>
-            <param name="tran">Existing transaction. Table, storing data structure, must be in tran.SynchronizeTables list</param>
-            <param name="maximalSpeed">set it to true to gain maximal saving speed</param>
-        </member>
-        <member name="M:DBreeze.DataStructures.DataAsTree.RemoveOldNodeFromNameIndex(System.String,System.Byte[])">
-            <summary>
-            Internal
-            </summary>
-            <param name="nameIndexRow"></param>
-            <param name="keyToRemove"></param>
-            <returns>new nameIndexRow</returns>
         </member>
         <member name="M:DBreeze.DataStructures.DataAsTree.AddNode(DBreeze.DataStructures.DataAsTree)">
             <summary>
-            <para>Adding children to the node</para>
-            Table, storing data structure, must be in tran.SynchronizeTables list.
-            Then transaction must be Committed in the end by the programmer.
+            Adds or updates a node. Synchronize the tree table before writing.
             </summary>
-            <param name="nodes">Nodes to add to current node</param>
-            <param name="tran">Existing transaction. Table, storing data structure, must be in tran.SynchronizeTables list</param>
-            <param name="maximalSpeed">set it to true to gain maximal saving speed</param>
-            <returns>return node with setup parent id</returns>
         </member>
         <member name="M:DBreeze.DataStructures.DataAsTree.GetContent">
             <summary>
@@ -291,99 +255,6 @@
             Gets deserialized object
             </summary>
         </member>
-        <member name="T:DBreeze.DataTypes.Row`2">
-            <summary>
-            Row
-            </summary>
-            <typeparam name="TKey"></typeparam>
-            <typeparam name="TValue"></typeparam>
-        </member>
-        <member name="P:DBreeze.DataTypes.Row`2.TableName">
-            <summary>
-            Default null. Returns table name this row belongs to in case of Multi_SelectForward etc requests
-            </summary>
-        </member>
-        <member name="P:DBreeze.DataTypes.Row`2.Exists">
-            <summary>
-            Exists
-            </summary>
-        </member>
-        <member name="P:DBreeze.DataTypes.Row`2.Key">
-            <summary>
-            Key
-            </summary>
-        </member>
-        <member name="M:DBreeze.DataTypes.Row`2.GetTable(System.UInt32)">
-            <summary>
-            We are inside of the row.
-            <para>This Method will give you ability to the nested tables which can be stored inside of table by tableIndex</para>
-            </summary>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.DataTypes.Row`2.GetValuePart(System.UInt32,System.UInt32)">
-            <summary>
-            Returns partial value representation starting from specif index and specified length.
-            <para>To get full value as byte[] use GetValuePart(0)</para>
-            <para>After the originating transaction ends, this only works when the full value is already loaded.</para>
-            </summary>
-            <param name="startIndex"></param>
-            <param name="length"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.DataTypes.Row`2.GetValuePart(System.UInt32)">
-            <summary>
-            Returns partial value representation starting from specif index till and till the end of value.
-            </summary>
-            <param name="startIndex"></param>
-            <returns></returns>
-        </member>
-        <member name="P:DBreeze.DataTypes.Row`2.LinkToValue">
-            <summary>
-            Returns physical link to key/value if it exists, otherwise null,
-            this link can be used by SelectDirect (always returns 8 bytes)
-            </summary>
-        </member>
-        <member name="M:DBreeze.DataTypes.Row`2.GetDataBlock(System.UInt32)">
-            <summary>
-            Insert dynamic length datablock is possible via tran.InsertDataBlock or NestedTable.InsertDataBlock.
-            <para></para>
-            can return null.
-            </summary>
-            <param name="startIndex"></param>
-            <returns>Returns datablock which identifier is stored in this row from specified index.</returns>
-        </member>
-        <member name="M:DBreeze.DataTypes.Row`2.GetDataBlockWithFixedAddress``1(System.UInt32)">
-            <summary>
-            Returns datablock which fixed address, which identifier is stored in this row from specified index.
-            </summary>
-            <typeparam name="TVal"></typeparam>
-            <param name="startIndex"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.DataTypes.Row`2.ObjectGet``1">
-            <summary>
-            Concept of the objects storage (read docu from 20170321)
-            Get object from a datablock with a fixed address, 
-            having that the pointer to the object (16 byte) is saved from the startIndex inside of a row's value.  
-            Returns null if object is not found.
-            </summary>
-            <typeparam name="TVal"></typeparam>
-            <returns></returns>
-        </member>
-        <member name="P:DBreeze.DataTypes.Row`2.Value">
-            <summary>
-            Returns full value and converts it to the value data type.
-            <para>To take full value or part of the value as byte[] use GetValuePart or GetBytes (for string types like DbAscii etc.)</para>
-            <para>If your value contains serialized object inside or it's a string type (like DbAscii etc.), use Value.Get property.</para>
-            <para>Lazy reads require the originating transaction to be active. Already loaded values remain accessible after disposal.</para>
-            </summary>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.DataTypes.Row`2.PrintOut(System.String)">
-            <summary>
-            Experimantal Console PrintOut
-            </summary>
-        </member>
         <member name="T:DBreeze.DataTypes.NestedTable">
             <summary>
             NestedTable
@@ -495,11 +366,10 @@
         </member>
         <member name="M:DBreeze.DataTypes.NestedTable.Technical_SetTable_OverwriteIsNotAllowed">
             <summary>
-            <para>After the end of transaction overwrite will be allowed again.</para>
-            <para>Concerns overwriting of values, trie search nodes and dataBlocks.</para>
-            <para>ref. documentation from [20130412]</para>
+            <para>Disables in-place updates of values, trie nodes and dynamic blocks.</para>
+            <para>In .NET 8, includes InsertPart and applies to a writable nested table while open
+            and until its transaction is disposed.</para>
             </summary>
-            <param name="isAllowed"></param>
         </member>
         <member name="M:DBreeze.DataTypes.NestedTable.InsertDictionary``3(``0,System.Collections.Generic.Dictionary{``1,``2},System.UInt32,System.Boolean)">
             <summary>
@@ -1159,54 +1029,235 @@
             Identifies that table is fake, because we always want to return data even default (count - 0, select - row with .Exists= false etc...)
             </summary>
         </member>
+        <member name="T:DBreeze.DataTypes.Row`2">
+            <summary>
+            Row
+            </summary>
+            <typeparam name="TKey"></typeparam>
+            <typeparam name="TValue"></typeparam>
+        </member>
+        <member name="P:DBreeze.DataTypes.Row`2.TableName">
+            <summary>
+            Default null. Returns table name this row belongs to in case of Multi_SelectForward etc requests
+            </summary>
+        </member>
+        <member name="P:DBreeze.DataTypes.Row`2.Exists">
+            <summary>
+            Exists
+            </summary>
+        </member>
+        <member name="P:DBreeze.DataTypes.Row`2.Key">
+            <summary>
+            Key
+            </summary>
+        </member>
+        <member name="M:DBreeze.DataTypes.Row`2.GetTable(System.UInt32)">
+            <summary>
+            We are inside of the row.
+            <para>This Method will give you ability to the nested tables which can be stored inside of table by tableIndex</para>
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.DataTypes.Row`2.GetValuePart(System.UInt32,System.UInt32)">
+            <summary>
+            Returns partial value representation starting from specif index and specified length.
+            <para>To get full value as byte[] use GetValuePart(0)</para>
+            <para>After the originating transaction ends, this only works when the full value is already loaded.</para>
+            </summary>
+            <param name="startIndex"></param>
+            <param name="length"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.DataTypes.Row`2.GetValuePart(System.UInt32)">
+            <summary>
+            Returns partial value representation starting from specif index till and till the end of value.
+            </summary>
+            <param name="startIndex"></param>
+            <returns></returns>
+        </member>
+        <member name="P:DBreeze.DataTypes.Row`2.LinkToValue">
+            <summary>
+            Returns physical link to key/value if it exists, otherwise null,
+            this link can be used by SelectDirect (always returns 8 bytes)
+            </summary>
+        </member>
+        <member name="M:DBreeze.DataTypes.Row`2.GetDataBlock(System.UInt32)">
+            <summary>
+            Insert dynamic length datablock is possible via tran.InsertDataBlock or NestedTable.InsertDataBlock.
+            <para></para>
+            can return null.
+            </summary>
+            <param name="startIndex"></param>
+            <returns>Returns datablock which identifier is stored in this row from specified index.</returns>
+        </member>
+        <member name="M:DBreeze.DataTypes.Row`2.GetDataBlockWithFixedAddress``1(System.UInt32)">
+            <summary>
+            Returns datablock which fixed address, which identifier is stored in this row from specified index.
+            </summary>
+            <typeparam name="TVal"></typeparam>
+            <param name="startIndex"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.DataTypes.Row`2.ObjectGet``1">
+            <summary>
+            Concept of the objects storage (read docu from 20170321)
+            Get object from a datablock with a fixed address, 
+            having that the pointer to the object (16 byte) is saved from the startIndex inside of a row's value.  
+            Returns null if object is not found.
+            </summary>
+            <typeparam name="TVal"></typeparam>
+            <returns></returns>
+        </member>
+        <member name="P:DBreeze.DataTypes.Row`2.Value">
+            <summary>
+            Returns full value and converts it to the value data type.
+            <para>To take full value or part of the value as byte[] use GetValuePart or GetBytes (for string types like DbAscii etc.)</para>
+            <para>If your value contains serialized object inside or it's a string type (like DbAscii etc.), use Value.Get property.</para>
+            <para>Lazy reads require the originating transaction to be active. Already loaded values remain accessible after disposal.</para>
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.DataTypes.Row`2.PrintOut(System.String)">
+            <summary>
+            Experimantal Console PrintOut
+            </summary>
+        </member>
         <member name="F:DBreeze.Diagnostic.SpeedStatistic.ToConsole">
             <summary>
-            Default is Debug.WriteLine, can be changed to Console.WriteLine
+            Default is Debug.WriteLine, can be changed to Console.WriteLine.
             </summary>
         </member>
         <member name="M:DBreeze.Diagnostic.SpeedStatistic.StartCounter(System.String)">
-            <summary>
-            Starts counter
-            </summary>
-            <param name="counterName"></param>
+            <summary>Counts every start. Overlapping starts share one running interval.</summary>
         </member>
         <member name="M:DBreeze.Diagnostic.SpeedStatistic.StopCounter(System.String)">
-            <summary>
-            Stops counter
-            </summary>
-            <param name="counterName"></param>
+            <summary>Stops a registered counter.</summary>
         </member>
         <member name="M:DBreeze.Diagnostic.SpeedStatistic.GetCounter(System.String)">
-            <summary>
-            Returns Counter object.
-            Can return NULL if counter not found
-            </summary>
-            <param name="counterName"></param>
-            <returns></returns>
+            <summary>Returns the registered counter or null.</summary>
+        </member>
+        <member name="M:DBreeze.Diagnostic.SpeedStatistic.ClearAll">
+            <summary>Stops and removes the registered counters. Existing references keep their totals.</summary>
         </member>
         <member name="M:DBreeze.Diagnostic.SpeedStatistic.PrintOut">
-            <summary>
-            Prints out stat for all counters without clearing statistic 
-            </summary>
+            <summary>Prints all counters without resetting them.</summary>
         </member>
         <member name="M:DBreeze.Diagnostic.SpeedStatistic.PrintOut(System.String)">
-            <summary>
-            Prints out counter without clearing statistic for this counter
-            </summary>
-            <param name="counterName"></param>
+            <summary>Prints the named counter without resetting it.</summary>
         </member>
         <member name="M:DBreeze.Diagnostic.SpeedStatistic.PrintOut(System.String,System.Boolean)">
-            <summary>
-            Prints out specified counter.
-            </summary>
-            <param name="counterName"></param>
-            <param name="withClearingCounter"></param>
+            <summary>Optionally resets the named counter in place when taking the sample.</summary>
         </member>
         <member name="M:DBreeze.Diagnostic.SpeedStatistic.PrintOut(System.Boolean)">
+            <summary>Optionally stops and unregisters all sampled counters before output.</summary>
+        </member>
+        <member name="P:DBreeze.DBreezeConfiguration.DBreezeDataFolderName">
             <summary>
-            Prints out stats for all counters
+            Main database folder. Set it before engine initialization.
+            The original spelling remains available for the lifetime of the engine.
             </summary>
-            <param name="withResetingStatistic">resets statistic</param>
+        </member>
+        <member name="P:DBreeze.DBreezeConfiguration.Storage">
+            <summary>
+            Default storage for the schema, journal and tables. Configure it before
+            initializing an engine. An unchanged value can be assigned at any time.
+            </summary>
+        </member>
+        <member name="P:DBreeze.DBreezeConfiguration.Backup">
+            <summary>
+            Incremental backup plan. If is not instantiated, incremental backup will be switch off
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.eStorage.RemoteInstance">
+            <summary>
+            In case if database files are located on a remote host
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.AlternativeTablesLocations">
+            <summary>
+            Pattern based way to specify storage and location for tables.
+            <para>Key of this dictionary must contain table pattern e.g. Article$/Items# or Car456 or Items*</para>
+            <para>Value, if is String.Empty, means that table will be located in memory.</para>
+            <para>Value, if not empty, means physical storage folder path, where table should reside.</para>
+            <para>If table doesn't intersect any pattern then default DB configuration will be overriden for the storage.</para>
+            <para>If table intersects more the one pattern then first found will be applied.</para>
+            <para>Help for patterns:</para>
+            <para>$ * #</para>
+            <para>"U" symbol in the following examples means intersection</para>
+            <para>* - 1 or more of any symbol kind (every symbol after * will be cutted): Items* U Items123/Pictures</para>
+            <para># - symbols (except slash) followed by slash and minimum another symbol: Items#/Picture U Items123/Picture</para>
+            <para>$ - 1 or more symbols except slash (every symbol after $ will be cutted): Items$ U Items123;  Items$ !U Items123/Pictures </para>
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.RICommunicator">
+            <summary>
+            In case if we want to use storage layer RemoteInstance (RISR), this must be supplied.
+            Answers for sending data to Remote Acceptor and returning answer back
+            </summary>
+        </member>
+        <member name="T:DBreeze.DBreezeConfiguration.TextSearchConfiguration">
+            <summary>
+            Configuration concerning TextSearch subsystem
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfiguration.QuantityOfWordsInBlock">
+            <summary>
+            Search Index setting. Less value - bigger index on the disc, and faster search.
+            More RAM is used
+            <para>Mobile recommendations year 2015: 100</para>
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfiguration.MinimalBlockReservInBytes">
+            <summary>
+            Search Index setting. Reservation block growth size
+            <para>Mobile recommendations year 2015: 1000</para>
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfiguration.MaximalWordSize">
+            <summary>
+            Maximal word size separated by the space. Default is 50 symbols
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfiguration.TextEncryptor">
+            <summary>
+            Default is null. Read docu TextEncryptor or TextSearchEncryptor            
+            <para>In order to use it:</para>
+            <para>First time generate keys DBreeze.TextSearch.WabiStreamCrypto.GenerateKey()</para>
+            <para>instantiate: TextEncryptor=new DBreeze.TextSearch.WabiStreamCrypto(your_AES_Key, your_AES_IV)</para>
+            <para>Set UseTextEncryptor = true</para>
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfiguration.UseTextEncryptor">
+            <summary>
+            Works together with TextEncryptor. In order to use it for new tables (or may be old but empty):
+            <para>Instantiate TextEncryptor, set UseTextEncryptor to true</para>
+            </summary>
+        </member>
+        <member name="T:DBreeze.DBreezeConfiguration.VectorlayerConfiguration">
+            <summary>
+            Configuration concerning Vector layer
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.VectorlayerConfiguration.Dense">
+            <summary>
+             Default 1000. Quantity of vectors/centroids per Graph Edge, when reached splits Edge on EdgeVectorsQuantity/Dense bringing their new centroids on the upper Edge within the Graph.
+             <para>Min 50, Max 5000.</para>
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfig">
+            <summary>
+            Configuration concerning TextSearch subsystem
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.NotifyAhead_WhenWriteTablePossibleDeadlock">
+            <summary>
+            Default is true. On the early stage helps the programmers to put a modifying table into the transaction.SynchronizeTables statement.
+            </summary>
+        </member>
+        <member name="F:DBreeze.DBreezeConfiguration.VectorLayerConfig">
+            <summary>
+            Configuration 
+            </summary>
         </member>
         <member name="T:DBreeze.DBreezeEngine">
             <summary>
@@ -1269,11 +1320,12 @@
             </summary>
             <param name="dbreezeConfiguration"></param>
         </member>
-        <member name="M:DBreeze.DBreezeEngine.ConstructFromConfiguration(DBreeze.DBreezeConfiguration)">
+        <member name="M:DBreeze.DBreezeEngine.ConstructFromConfiguration(DBreeze.DBreezeConfiguration,System.Byte[])">
             <summary>
             Constructing Dbreeze from dbreezeConfiguration
             </summary>
             <param name="dbreezeConfiguration"></param>
+            <param name="windowsFileSet">Optional independent approval for a registered local database.</param>
         </member>
         <member name="M:DBreeze.DBreezeEngine.#ctor(System.String)">
             <summary>
@@ -1281,7 +1333,7 @@
             </summary>
             <param name="DBreezeDataFolderName"></param>
         </member>
-        <member name="M:DBreeze.DBreezeEngine.InitDb">
+        <member name="M:DBreeze.DBreezeEngine.InitDb(System.Byte[])">
             <summary>
             InitDb
             </summary>
@@ -1385,8 +1437,8 @@
             <summary>Removes one resource.</summary>
         </member>
         <member name="M:DBreeze.DBreezeResources.SelectStartsWith``1(System.String,DBreeze.DBreezeResources.Settings)">
-            <summary>Streams resources with the supplied prefix in the requested order.</summary>
-            <remarks>Returns independent value buffers. Advancing after disposal throws <see cref="T:System.ObjectDisposedException"/>.</remarks>
+            <summary>Streams persisted resource names in the requested order, applying current in-memory values.</summary>
+            <remarks>After a write, resumes strictly beyond the last key. Returns independent value buffers. Advancing after disposal throws <see cref="T:System.ObjectDisposedException"/>.</remarks>
         </member>
         <member name="M:DBreeze.DBreezeResources.Select``1(System.Collections.Generic.IList{System.String},DBreeze.DBreezeResources.Settings)">
             <summary>Gets a batch of resources.</summary>
@@ -1401,33 +1453,17 @@
             Flag that closes file of the table if threads don't use it for reading or writing.
             </summary>
         </member>
-        <member name="M:DBreeze.Scheme.GetPhysicalPathToTheUserTable(System.String)">
+        <member name="M:DBreeze.Scheme.TryGetTableFile(System.String,DBreeze.Scheme.StorageRoute@,System.UInt64@)">
             <summary>
-            ONLY FOR INTERNAL NEEDS, lock must be handeled by outer procedure.
-            Users must use GetTablePathFromTableName.
-            Transactions Journal after start will try to delete RollbackFiles of the finished transactions.
-            For this it needs to know exact pathes.
-            For now all tables stored in one folder. Later we will have extra config file which lets to reside
-            some of tables in the other folders.
-            This function is an access globalizer to physical file locations by userTableName.
-            !!!!TRAnJRNL, WHEN RESTORES ROLLBACK, MUST REFER TO Scheme trie settings in the future, FOR NOW DEFAULT
-            </summary>
-            <param name="userTableName"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Scheme.OpenTableForCommittedRecovery(System.String)">
-            <summary>
-            Opens an existing user table only to let its storage restore a committed rollback.
-            Uses the same storage override decision as the normal table-opening path.
-            Returns null for removed and in-memory tables.
+            Resolve the schema entry for recovery or deletion under the caller's lock.
+            The number identifies the table in the archive independently of its local path.
             </summary>
         </member>
         <member name="M:DBreeze.Scheme.GetTablePathFromTableName(System.String)">
             <summary>
-            Returns physical path to the table file, if table doesn't exists in the Scheme returns String.Empty
+            Returns the path selected on first open, or the configured path for an
+            unopened table. An explicit memory rule returns "MEMORY". Missing names return an empty string.
             </summary>
-            <param name="userTableName"></param>
-            <returns></returns>
         </member>
         <member name="M:DBreeze.Scheme.GetUserTableNameAsByte(System.String)">
             <summary>
@@ -1437,22 +1473,15 @@
             <param name="tableName"></param>
             <returns></returns>
         </member>
-        <member name="M:DBreeze.Scheme.GetTable(System.String)">
+        <member name="M:DBreeze.Scheme.GetTable(System.String,DBreeze.Transactions.Transaction,System.Boolean,System.Boolean,System.String)">
             <summary>
-            Returns table for READ, WRITE FUNC
+            Acquires the table and registers its release with the transaction.
             </summary>
-            <param name="userTableName"></param>
-            <returns></returns>
         </member>
-        <member name="M:DBreeze.Scheme.CheckAlternativeTableLocationsIntersections(System.String,System.String@)">
+        <member name="M:DBreeze.Scheme.IsLocalDiskTable(System.String)">
             <summary>
-            Checks if in configuration was supplied alternative path for table location.
-            Returns true if intersection was found.
-            Alternative Path equals to String.Empty - locate in Memory
+            Restore checks storage before opening or closing either participant.
             </summary>
-            <param name="userTableName"></param>
-            <param name="alternativePath"></param>
-            <returns></returns>
         </member>
         <member name="M:DBreeze.Scheme.KeepIdleDiskTable(System.String,DBreeze.SchemeInternal.OpenTable,System.Collections.Generic.List{DBreeze.Scheme.DiskTableClose}@)">
             <summary>
@@ -1460,12 +1489,6 @@
             Tables will be closed only in case of other threads don't use it.
             </summary>
             <param name="closeOpenTables"></param>
-        </member>
-        <member name="M:DBreeze.Scheme.DeleteAllReleatedTableFiles(System.String)">
-            <summary>
-            Used by GetTableFor Write, if table is newly created and we have such file name
-            </summary>
-            <param name="fullTableFilePath"></param>
         </member>
         <member name="M:DBreeze.Scheme.IfUserTableExists(System.String)">
             <summary>
@@ -1484,19 +1507,22 @@
         </member>
         <member name="M:DBreeze.Scheme.DeleteTable(System.String)">
             <summary>
-            Deletes user table
+            Deletes a user table. If it is in use, throws DBreezeException
+            before removing the table. Dispose its transactions before retrying.
             </summary>
             <param name="userTableName"></param>
         </member>
         <member name="M:DBreeze.Scheme.RenameTable(System.String,System.String)">
             <summary>
             Renames user table, if it existed.
-            <para>Safe, will make operation only when other threads stop to work with the oldTable</para>
+            Waits for active users of the source. Never waits for a source from
+            inside a transaction. An active destination cannot be replaced.
+            In either conflict, dispose the affected transactions before retrying.
             </summary>
             <param name="oldUserTableName"></param>
             <param name="newUserTableName"></param>
         </member>
-        <member name="M:DBreeze.Scheme.RenameTableInternal(System.String,System.String)">
+        <member name="M:DBreeze.Scheme.RenameTableInternal(System.String,System.String,System.Boolean)">
             <summary>
             Renames user table, if it existed.
             <para>If there are threads which are working with this table, rename will not be finished and will return false</para>
@@ -1538,6 +1564,11 @@
         <member name="T:DBreeze.LianaTrie.CommittedReadNode">
             <summary>Dense immutable node image. High bit marks a value link; zero means absent.</summary>
         </member>
+        <member name="F:DBreeze.LianaTrie.Iterations.Forward.ReturnKeyValuePair">
+            <summary>
+            If we use load Key already With Value, or just key and link to the value
+            </summary>
+        </member>
         <member name="T:DBreeze.LianaTrie.LTrie">
             <summary>
             Liana Trie. Thread safe
@@ -1546,12 +1577,6 @@
         <member name="F:DBreeze.LianaTrie.LTrie.Cache">
             <summary>
             Cache for overwriting nodes and values
-            </summary>
-        </member>
-        <member name="F:DBreeze.LianaTrie.LTrie.TableIsModified">
-            <summary>
-            Identifies that after Saving0generationNode was made no changes (Add,Remove etc)
-            Used via TableIsModified
             </summary>
         </member>
         <member name="F:DBreeze.LianaTrie.LTrie._tableVersion">
@@ -1757,19 +1782,6 @@
             Is calculated as LengthOfTheKidsBlockInFile(2 bytes) + (256 * (DefaultPointerLen + 1[byte definition]))
             </summary>
         </member>
-        <member name="M:DBreeze.LianaTrie.LTrieGenerationNode.SetupKidWithValue(System.Byte,System.Boolean,System.Byte[]@,System.Byte[]@,System.Boolean,System.Boolean@,System.Boolean)">
-            <summary>
-            
-            </summary>
-            <param name="kid"></param>
-            <param name="lastElementOfTheKey"></param>
-            <param name="fullKey"></param>
-            <param name="value"></param>
-            <param name="useExistingPointerToValue"></param>
-            <param name="WasUpdated">true means that value existed and was updated</param>
-            <param name="dontUpdateIfExists">When true - if value exists, we dont update it. If WasUpdated = true then we value exists, if false - we have inserted new one</param>
-            <returns></returns>
-        </member>
         <member name="M:DBreeze.LianaTrie.LTrieGenerationNode.RemoveKid(System.Byte,System.Boolean,System.Byte[]@,System.Boolean@,System.Boolean,System.Byte[]@)">
             <summary>
             Pointer to the removing key value can be null, if such key never existed
@@ -1781,16 +1793,6 @@
             <param name="WasRemoved">indicates that value existed if true</param>
             <param name="retrieveDeletedValue">indicates if we must also return deleted value</param>
             <param name="WasRemoved">deleted value as byte[] will be here</param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.LianaTrie.LTrieGenerationNode.TryOverWriteValuePartially(System.Byte[],System.Byte[]@,System.Byte[]@,System.UInt32,System.Int64@)">
-            <summary>
-            Returns pointer to the newly stored value
-            </summary>
-            <param name="ptr"></param>
-            <param name="value"></param>
-            <param name="fullKey"></param>
-            <param name="startIndex">from which point we should overwrite value</param>
             <returns></returns>
         </member>
         <member name="M:DBreeze.LianaTrie.LTrieGenerationNode.TryOverWriteValue(System.Byte[],System.Byte[]@,System.Byte[]@)">
@@ -1976,7 +1978,11 @@
         </member>
         <member name="P:DBreeze.LianaTrie.LTrieRow.LinkToValue">
             <summary>
-            Experimental, instead of Value, we supply link to the value
+            Physical value link. Assignment clears the cached value and its location,
+            leaving Key unchanged. Null, zero and offsets outside positive Int64
+            indicate a missing row. A nonzero address alone cannot prove record identity.
+            The returned array is mutable. In-place changes are observed at the next
+            link, existence or value read.
             </summary>
         </member>
         <member name="P:DBreeze.LianaTrie.LTrieRow.Exists">
@@ -2174,7 +2180,7 @@
             using this flag we will be able to regulate returns (based on useCache or not for nested Tables)
             </summary>
         </member>
-        <member name="M:DBreeze.LianaTrie.NestedTablesCoordinator.AddNestedTable(System.Byte[]@,System.UInt64,System.Int64,DBreeze.DataTypes.NestedTableInternal)">
+        <member name="M:DBreeze.LianaTrie.NestedTablesCoordinator.AddNestedTable(System.Byte[]@,System.UInt64,System.Int64,DBreeze.DataTypes.NestedTableInternal,System.UInt32,System.UInt16,DBreeze.LianaTrie.LTrieRow,System.Boolean)">
             <summary>
             LTrie makes in case of InsertTable call
             </summary>
@@ -2195,35 +2201,21 @@
             Transactional Commit Nested
             </summary>
         </member>
-        <member name="M:DBreeze.LianaTrie.NestedTablesCoordinator.TransactionalRollback">
+        <member name="M:DBreeze.LianaTrie.NestedTablesCoordinator.TransactionalRollback(DBreeze.LianaTrie.LTrieRootNode)">
             <summary>
             Transactional Rollback nested
             </summary>
         </member>
-        <member name="M:DBreeze.LianaTrie.NestedTablesCoordinator.GetTable(System.Byte[]@,System.Int64)">
+        <member name="M:DBreeze.LianaTrie.NestedTablesCoordinator.GetTable(System.Byte[],System.UInt64,System.Int64,System.Boolean,System.UInt32,System.UInt16,System.Boolean)">
             <summary>
             Returns null if table is not in the coordinator, otherwise returns reference to the table
             </summary>
-            <param name="fullValueStart"></param>
-            <param name="rootStart"></param>
-            <returns></returns>      
-        </member>
-        <member name="M:DBreeze.LianaTrie.NestedTablesCoordinator.Remove(System.Byte[]@)">
-            <summary>
-            Cascade remove all of all nested and sub-nested tables under the key
-            </summary>
-            <param name="key"></param>
         </member>
         <member name="M:DBreeze.LianaTrie.NestedTableStorage.RestoreTableFromTheOtherTable(System.String)">
             <summary>
             Works only for master tables
             </summary>
             <param name="newTableFullPath"></param>
-        </member>
-        <member name="F:DBreeze.LianaTrie.Iterations.Forward.ReturnKeyValuePair">
-            <summary>
-            If we use load Key already With Value, or just key and link to the value
-            </summary>
         </member>
         <member name="T:DBreeze.SchemeInternal.CachedTableNames">
             <summary>
@@ -2310,6 +2302,46 @@
             <param name="assumption">your assumption, if intersects or not</param>
             <param name="p1">pattern 1</param>
             <param name="p2">pattern 2</param>
+        </member>
+        <member name="M:DBreeze.Storage.Backup.#ctor(System.String)">
+            <summary>
+            
+            </summary>
+            <param name="backupFolderName">Folder where will be restored incremental backup</param>
+        </member>
+        <member name="P:DBreeze.Storage.Backup.IncrementalBackupFileIntervalMin">
+            <summary>
+            Identifies how often will be created new file for backup (Minimum 5 minutes).
+            Default value is one day
+            </summary>
+        </member>
+        <member name="P:DBreeze.Storage.Backup.BackupFolderName">
+            <summary>
+            Folder where backup files will be created
+            </summary>
+        </member>
+        <member name="M:DBreeze.Storage.Backup.BackupFileNamesParser.ParseFilename(System.String)">
+            <summary>
+            Helper for table file names transitions for backup
+            </summary>
+            <param name="fileName"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Storage.Backup.BackupFileNamesParser.ParseFilenameBack(System.UInt64)">
+            <summary>
+            
+            </summary>
+            <param name="filenumber"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Storage.Backup.WriteBackupElement(System.UInt64,System.Byte,System.Int64,System.Byte[])">
+            <summary>
+            Represents incremental backup of protocol 1
+            </summary>
+            <param name="fileNumber"></param>
+            <param name="type">0 - table file, 1 - rollback file, 2 - rollbackhelper, 3 - recreate table file, 5 - removing complete table </param>
+            <param name="pos"></param>
+            <param name="data"></param>
         </member>
         <member name="T:DBreeze.Storage.BufferedWriteSet">
             <summary>
@@ -2596,27 +2628,6 @@
             Random buffer
             </summary>
         </member>
-        <member name="T:DBreeze.Storage.MSR.RollbackRecord">
-            <summary>
-            Record in rollback is characterized with 
-            </summary>
-        </member>
-        <member name="P:DBreeze.Storage.MSR.RollbackRecord.o">
-            <summary>
-            offset in rollback file
-            </summary>
-        </member>
-        <member name="P:DBreeze.Storage.MSR.RollbackRecord.l">
-            <summary>
-            Length in rollback file
-            </summary>
-        </member>
-        <member name="F:DBreeze.Storage.MSR._rollbackCache">
-            <summary>
-            Rollback cache
-            Key is offset in data file, value is corresponding offset and length in rollback file
-            </summary>
-        </member>
         <member name="F:DBreeze.Storage.MSR.maxRandomBufferSize">
             <summary>
             Random buffer maximal size before flush
@@ -2665,13 +2676,6 @@
             </summary>
             <param name="data"></param>
             <returns></returns>
-        </member>
-        <member name="M:DBreeze.Storage.MSR.Table_WriteByOffset(System.Byte[],System.Byte[])">
-            <summary>
-            
-            </summary>
-            <param name="offset"></param>
-            <param name="data"></param>
         </member>
         <member name="M:DBreeze.Storage.MSR.Table_WriteByOffset(System.Int64,System.Byte[])">
             <summary>
@@ -2733,101 +2737,33 @@
             Standard and transactional rollback
             </summary>
         </member>
-        <member name="T:DBreeze.Storage.StorageLayer">
+        <member name="T:DBreeze.Storage.RemoteInstance.RemoteTablesHandler">
             <summary>
-            Storage layer
+            ServerSide. Servs one local database.
             </summary>
         </member>
-        <member name="T:DBreeze.Storage.WritePathDiagnostics">
+        <member name="F:DBreeze.Storage.RemoteInstance.RemoteTablesHandler._tIds">
             <summary>
-            Disabled-by-default counters used by the release performance audit. They are deliberately
-            internal and do not participate in the storage or public API contract.
+            fileName to id binding
             </summary>
         </member>
-        <member name="M:DBreeze.Storage.Backup.#ctor(System.String)">
+        <member name="M:DBreeze.Storage.RemoteInstance.RemoteTablesHandler.#ctor(System.String)">
             <summary>
-            
+            RemoteTablesHandler
             </summary>
-            <param name="backupFolderName">Folder where will be restored incremental backup</param>
+            <param name="databasePreFolderPath"></param>
         </member>
-        <member name="P:DBreeze.Storage.Backup.IncrementalBackupFileIntervalMin">
+        <member name="M:DBreeze.Storage.RemoteInstance.RemoteTablesHandler.Dispose">
             <summary>
-            Identifies how often will be created new file for backup (Minimum 5 minutes).
-            Default value is one day
-            </summary>
-        </member>
-        <member name="P:DBreeze.Storage.Backup.BackupFolderName">
-            <summary>
-            Folder where backup files will be created
+            Dispose
             </summary>
         </member>
-        <member name="M:DBreeze.Storage.Backup.BackupFileNamesParser.ParseFilename(System.String)">
+        <member name="M:DBreeze.Storage.RemoteInstance.RemoteTablesHandler.ParseProtocol(System.Byte[])">
             <summary>
-            Helper for table file names transitions for backup
+            ParseProtocol
             </summary>
-            <param name="fileName"></param>
+            <param name="protocol"></param>
             <returns></returns>
-        </member>
-        <member name="M:DBreeze.Storage.Backup.BackupFileNamesParser.ParseFilenameBack(System.UInt64)">
-            <summary>
-            
-            </summary>
-            <param name="filenumber"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Storage.Backup.WriteBackupElement(System.UInt64,System.Byte,System.Int64,System.Byte[])">
-            <summary>
-            Represents incremental backup of protocol 1
-            </summary>
-            <param name="fileNumber"></param>
-            <param name="type">0 - table file, 1 - rollback file, 2 - rollbackhelper, 3 - recreate table file, 5 - removing complete table </param>
-            <param name="pos"></param>
-            <param name="data"></param>
-        </member>
-        <member name="T:DBreeze.Storage.BackupRestorer">
-            <summary>
-            Access to Database restoration from incremental backups.
-            </summary>
-        </member>
-        <member name="T:DBreeze.Storage.BackupRestorer.BackupRestorationProcess">
-            <summary>
-            Object characterizes the backup restoration process
-            </summary>
-        </member>
-        <member name="P:DBreeze.Storage.BackupRestorer.BackupRestorationProcess.ReadinessInProcent">
-            <summary>
-            How many procesnt of restoration is done
-            </summary>
-        </member>
-        <member name="P:DBreeze.Storage.BackupRestorer.BackupRestorationProcess.Finished">
-            <summary>
-            true when restore is completed
-            </summary>
-        </member>
-        <member name="E:DBreeze.Storage.BackupRestorer.OnRestore">
-            <summary>
-            Subscribe on it to receive notification about restore process
-            </summary>
-        </member>
-        <member name="P:DBreeze.Storage.BackupRestorer.DataBaseFolder">
-            <summary>
-            Place where resides or should reside database
-            </summary>
-        </member>
-        <member name="P:DBreeze.Storage.BackupRestorer.BackupFolder">
-            <summary>
-            Place where reside incremnetal dbreeze backup files
-            </summary>
-        </member>
-        <member name="F:DBreeze.Storage.BackupRestorer.ds">
-            <summary>
-            Holder of filenames and file handlers
-            </summary>
-        </member>
-        <member name="M:DBreeze.Storage.BackupRestorer.StartRestoration">
-            <summary>
-            Starts backup restore routine
-            </summary>
         </member>
         <member name="T:DBreeze.Storage.RemoteInstance.IRemoteInstanceCommander">
             <summary>
@@ -3126,33 +3062,85 @@
             </summary>
             <returns></returns>
         </member>
-        <member name="T:DBreeze.Storage.RemoteInstance.RemoteTablesHandler">
+        <member name="T:DBreeze.Storage.StorageLayer">
             <summary>
-            ServerSide. Servs one local database.
+            Storage layer
             </summary>
         </member>
-        <member name="F:DBreeze.Storage.RemoteInstance.RemoteTablesHandler._tIds">
+        <member name="M:DBreeze.Storage.StorageLayer.Rollback">
             <summary>
-            fileName to id binding
+            Restores overwritten bytes and ends the current preparation.
+            Previously appended bytes can remain in the physical address space.
             </summary>
         </member>
-        <member name="M:DBreeze.Storage.RemoteInstance.RemoteTablesHandler.#ctor(System.String)">
-            <summary>
-            RemoteTablesHandler
-            </summary>
-            <param name="databasePreFolderPath"></param>
+        <member name="M:DBreeze.Storage.StorageLayer.TransactionalRollback">
+            <inheritdoc cref="M:DBreeze.Storage.StorageLayer.Rollback"/>
         </member>
-        <member name="M:DBreeze.Storage.RemoteInstance.RemoteTablesHandler.Dispose">
+        <member name="M:DBreeze.Storage.StorageLayer.Table_WriteByOffset(System.Int64,System.Byte[])">
             <summary>
-            Dispose
+            Writes the supplied bytes at the given offset. The caller can reuse
+            the array after this call returns, including before commit.
             </summary>
         </member>
-        <member name="M:DBreeze.Storage.RemoteInstance.RemoteTablesHandler.ParseProtocol(System.Byte[])">
+        <member name="M:DBreeze.Storage.StorageLayer.Table_WriteByOffset(System.Byte[],System.Byte[])">
+            <inheritdoc cref="M:DBreeze.Storage.StorageLayer.Table_WriteByOffset(System.Int64,System.Byte[])"/>
+        </member>
+        <member name="M:DBreeze.Storage.StorageLayer.Table_WriteToTheEnd(System.Byte[])">
             <summary>
-            ParseProtocol
+            Appends the supplied bytes. The caller can reuse the array after
+            this call returns, including before commit.
             </summary>
-            <param name="protocol"></param>
-            <returns></returns>
+        </member>
+        <member name="T:DBreeze.Storage.WritePathDiagnostics">
+            <summary>
+            Disabled-by-default counters used by the release performance audit. They are deliberately
+            internal and do not participate in the storage or public API contract.
+            </summary>
+        </member>
+        <member name="T:DBreeze.Storage.BackupRestorer">
+            <summary>
+            Access to Database restoration from incremental backups.
+            </summary>
+        </member>
+        <member name="T:DBreeze.Storage.BackupRestorer.BackupRestorationProcess">
+            <summary>
+            Object characterizes the backup restoration process
+            </summary>
+        </member>
+        <member name="P:DBreeze.Storage.BackupRestorer.BackupRestorationProcess.ReadinessInProcent">
+            <summary>
+            How many procesnt of restoration is done
+            </summary>
+        </member>
+        <member name="P:DBreeze.Storage.BackupRestorer.BackupRestorationProcess.Finished">
+            <summary>
+            true when restore is completed
+            </summary>
+        </member>
+        <member name="E:DBreeze.Storage.BackupRestorer.OnRestore">
+            <summary>
+            Subscribe on it to receive notification about restore process
+            </summary>
+        </member>
+        <member name="P:DBreeze.Storage.BackupRestorer.DataBaseFolder">
+            <summary>
+            Place where resides or should reside database
+            </summary>
+        </member>
+        <member name="P:DBreeze.Storage.BackupRestorer.BackupFolder">
+            <summary>
+            Place where reside incremnetal dbreeze backup files
+            </summary>
+        </member>
+        <member name="F:DBreeze.Storage.BackupRestorer.ds">
+            <summary>
+            Holder of filenames and file handlers
+            </summary>
+        </member>
+        <member name="M:DBreeze.Storage.BackupRestorer.StartRestoration">
+            <summary>
+            Starts backup restore routine
+            </summary>
         </member>
         <member name="T:DBreeze.Storage.DurabilityTestHooks">
             <summary>
@@ -3426,7 +3414,7 @@
             The durable queue is kept intact for the next engine start.
             </summary>
         </member>
-        <member name="M:DBreeze.TextSearch.TextDeferredIndexer.Add(System.Collections.Generic.Dictionary{System.String,System.Collections.Generic.HashSet{System.UInt32}})">
+        <member name="P:DBreeze.TextSearch.TextDeferredIndexer.SyncRoot">
             <summary>
             Adds tables and their internal document IDs for parallel indexing of the Text Engine.
             </summary>
@@ -3553,16 +3541,6 @@
             Unzipped WABI
             </summary>
         </member>
-        <member name="M:DBreeze.TextSearch.TextSearchHandler.BeforeCommit">
-            <summary>
-            Started only in case if InsertWasPerformed in deffered or not deffered way
-            </summary>
-        </member>
-        <member name="M:DBreeze.TextSearch.TextSearchHandler.AfterCommit">
-            <summary>
-             Started only in case if InsertWasPerformed in deffered or not deffered way
-            </summary>
-        </member>
         <member name="T:DBreeze.TextSearch.TextSearchHandler.WordChange">
             <summary>
             itbls and transaction must be supplied, to make it working from outside
@@ -3608,6 +3586,126 @@
             </summary>
             <param name="oldTableName">Source non-encrypted table name.</param>
             <param name="newTableName">Destination encrypted table name (must differ from oldTableName).</param>
+        </member>
+        <member name="T:DBreeze.TextSearch.TextSearchTable">
+            <summary>
+            Manager for word aligned bitmap indexes
+            </summary>
+        </member>
+        <member name="F:DBreeze.TextSearch.TextSearchTable._tran">
+            <summary>
+            
+            </summary>
+        </member>
+        <member name="F:DBreeze.TextSearch.TextSearchTable.NoisyQuantity">
+            <summary>
+            Limit dictionary entries visited per prefix in stored key order. Default is 1000.
+            </summary>
+        </member>
+        <member name="F:DBreeze.TextSearch.TextSearchTable.SearchCriteriaIsNoisy">
+            <summary>
+            Set when a prefix reaches the limit, including an exact count match.
+            </summary>
+        </member>
+        <member name="F:DBreeze.TextSearch.TextSearchTable.ExternalDocumentIdStart">
+            <summary>Inclusive external byte key at the start of the range. Higher bound when descending.</summary>
+        </member>
+        <member name="F:DBreeze.TextSearch.TextSearchTable.ExternalDocumentIdStop">
+            <summary>Inclusive external byte key at the end of the range. Lower bound when descending.</summary>
+        </member>
+        <member name="F:DBreeze.TextSearch.TextSearchTable.Descending">
+            <summary>Return matching documents in reverse order of initial insertion by default.</summary>
+        </member>
+        <member name="F:DBreeze.TextSearch.TextSearchTable.PureWords">
+            <summary>
+            Second preparation layer after parsing. After this layer we grab words from db and put into real words
+            </summary>
+        </member>
+        <member name="F:DBreeze.TextSearch.TextSearchTable.PureWordDef.StartsWith">
+            <summary>
+            In case if word must be searched using contains logic in db can be StartsWith echoes
+            </summary>
+        </member>
+        <member name="M:DBreeze.TextSearch.TextSearchTable.#ctor(DBreeze.Transactions.Transaction,System.String)">
+            <summary>
+            
+            </summary>
+            <param name="tran"></param>
+            <param name="tableName"></param>
+        </member>
+        <member name="M:DBreeze.TextSearch.TextSearchTable.ComputeWordsOrigin">
+            <summary>
+            
+            </summary>
+        </member>
+        <member name="M:DBreeze.TextSearch.TextSearchTable.Block(System.String,System.String,System.Boolean,System.Boolean)">
+            <summary>
+            Generates a logical block: 
+            var tsm = tran.TextSearch("MyTextSearchTable");
+            tsm.Block("choose").And(new DBreeze.TextSearch.BlockAnd("pill")).Or(tsm.BlockOr("blue red"))
+            .GetDocumentIDs
+            </summary>
+            <param name="containsWords">space separated words to be used by "contains" logic or startswith if words were stored by full-match logic</param>
+            <param name="fullMatchWords">space separated words to be used by "full-match" logic</param>
+            <param name="blockAnd">default value is true, indicating BlockAnd</param>
+            <param name="ignoreOnEmptyParameters">Block will not be counted in intersection calculations if has empty FullMatch and Contains words</param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.TextSearch.TextSearchTable.BlockAnd(System.String,System.String,System.Boolean)">
+            <summary>
+            Generates a logical block: 
+            var tsm = tran.TextSearch("MyTextSearchTable");
+            tsm.Block("choose").And(new DBreeze.TextSearch.BlockAnd("pill")).Or(tsm.BlockOr("blue red"))
+            .GetDocumentIDs
+            </summary>
+            <param name="containsWords">space separated words to be used by "contains" logic</param>
+            <param name="fullMatchWords">space separated words to be used by "full-match" logic</param>   
+            <param name="ignoreOnEmptyParameters">Block will not be counted in intersection calculations if has empty FullMatch and Contains words</param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.TextSearch.TextSearchTable.BlockAnd(System.Collections.Generic.IEnumerable{System.String},System.Collections.Generic.IEnumerable{System.String},System.Boolean)">
+            <summary>
+            Generates a logical block: 
+            var tsm = tran.TextSearch("MyTextSearchTable");
+            tsm.Block("choose").And(new DBreeze.TextSearch.BlockAnd("pill")).Or(tsm.BlockOr("blue red"))
+            .GetDocumentIDs
+            </summary>
+            <param name="containsWords">space separated words to be used by "contains" logic or startswith if words were stored by full-match logic</param>
+            <param name="fullMatchWords">space separated words to be used by "full-match" logic</param>
+            <param name="ignoreOnEmptyParameters">Block will not be counted in intersection calculations if has empty FullMatch and Contains words</param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.TextSearch.TextSearchTable.BlockOr(System.String,System.String,System.Boolean)">
+            <summary>
+            Generates a logical block: 
+            var tsm = tran.TextSearch("MyTextSearchTable");
+            tsm.Block("choose").And(new DBreeze.TextSearch.BlockAnd("pill")).Or(tsm.BlockOr("blue red"))
+            .GetDocumentIDs
+            </summary>
+            <param name="containsWords">space separated words to be used by "contains" logic or startswith if words were stored by full-match logic</param>
+            <param name="fullMatchWords">space separated words to be used by "full-match" logic</param>
+            <param name="ignoreOnEmptyParameters">Block will not be counted in intersection calculations if has empty FullMatch and Contains words</param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.TextSearch.TextSearchTable.BlockOr(System.Collections.Generic.IEnumerable{System.String},System.Collections.Generic.IEnumerable{System.String},System.Boolean)">
+            <summary>
+            Generates a logical block: 
+            var tsm = tran.TextSearch("MyTextSearchTable");
+            tsm.Block("choose").And(new DBreeze.TextSearch.BlockAnd("pill")).Or(tsm.BlockOr("blue red"))
+            .GetDocumentIDs
+            </summary>
+            <param name="containsWords">space separated words to be used by "contains" logic</param>
+            <param name="fullMatchWords">space separated words to be used by "full-match" logic</param>
+            <param name="ignoreOnEmptyParameters">Block will not be counted in intersection calculations if has empty FullMatch and Contains words</param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.TextSearch.TextSearchTable.WordsPrepare(System.Collections.Generic.IEnumerable{System.String},System.Boolean,System.Collections.Generic.Dictionary{System.String,System.Boolean}@)">
+            <summary>
+            
+            </summary>
+            <param name="searchKeywords"></param>
+            <param name="fullMatch"></param>
+            <param name="wordsList"></param>
         </member>
         <member name="T:DBreeze.TextSearch.WABI">
             <summary>
@@ -3918,150 +4016,6 @@
             </summary>
             <returns></returns>
         </member>
-        <member name="T:DBreeze.TextSearch.TextSearchTable">
-            <summary>
-            Manager for word aligned bitmap indexes
-            </summary>
-        </member>
-        <member name="F:DBreeze.TextSearch.TextSearchTable._tran">
-            <summary>
-            
-            </summary>
-        </member>
-        <member name="F:DBreeze.TextSearch.TextSearchTable.NoisyQuantity">
-            <summary>
-            Default value is 1000
-            </summary>
-        </member>
-        <member name="F:DBreeze.TextSearch.TextSearchTable.SearchCriteriaIsNoisy">
-            <summary>
-            
-            </summary>
-        </member>
-        <member name="F:DBreeze.TextSearch.TextSearchTable.ExternalDocumentIdStart">
-            <summary>
-            If not null limits the search range of the documents.
-            ExternalDocumentID will be converted into InternalID and will be used as a ranges start
-            </summary>
-        </member>
-        <member name="F:DBreeze.TextSearch.TextSearchTable.ExternalDocumentIdStop">
-            <summary>
-            If not null limits the search range of the documents.
-            ExternalDocumentID will be converted into InternalID and will be used as a ranges stop
-            </summary>
-        </member>
-        <member name="F:DBreeze.TextSearch.TextSearchTable.Descending">
-            <summary>
-            Default found documents will be returned descending (last added document first)
-            </summary>
-        </member>
-        <member name="F:DBreeze.TextSearch.TextSearchTable.DocIdA">
-            <summary>
-            Converted ExternalDocumentIdStart
-            </summary>
-        </member>
-        <member name="F:DBreeze.TextSearch.TextSearchTable.DocIdZ">
-            <summary>
-            Converted ExternalDocumentIdStop
-            </summary>
-        </member>
-        <member name="M:DBreeze.TextSearch.TextSearchTable.ResolveDocumentRange">
-            <summary>
-            Resolves external bounds once per query enumeration. False means that the requested
-            interval does not intersect any external document id.
-            </summary>
-        </member>
-        <member name="F:DBreeze.TextSearch.TextSearchTable.PureWords">
-            <summary>
-            Second preparation layer after parsing. After this layer we grab words from db and put into real words
-            </summary>
-        </member>
-        <member name="F:DBreeze.TextSearch.TextSearchTable.PureWordDef.StartsWith">
-            <summary>
-            In case if word must be searched using contains logic in db can be StartsWith echoes
-            </summary>
-        </member>
-        <member name="M:DBreeze.TextSearch.TextSearchTable.#ctor(DBreeze.Transactions.Transaction,System.String)">
-            <summary>
-            
-            </summary>
-            <param name="tran"></param>
-            <param name="tableName"></param>
-        </member>
-        <member name="M:DBreeze.TextSearch.TextSearchTable.ComputeWordsOrigin">
-            <summary>
-            
-            </summary>
-        </member>
-        <member name="M:DBreeze.TextSearch.TextSearchTable.Block(System.String,System.String,System.Boolean,System.Boolean)">
-            <summary>
-            Generates a logical block: 
-            var tsm = tran.TextSearch("MyTextSearchTable");
-            tsm.Block("choose").And(new DBreeze.TextSearch.BlockAnd("pill")).Or(tsm.BlockOr("blue red"))
-            .GetDocumentIDs
-            </summary>
-            <param name="containsWords">space separated words to be used by "contains" logic or startswith if words were stored by full-match logic</param>
-            <param name="fullMatchWords">space separated words to be used by "full-match" logic</param>
-            <param name="blockAnd">default value is true, indicating BlockAnd</param>
-            <param name="ignoreOnEmptyParameters">Block will not be counted in intersection calculations if has empty FullMatch and Contains words</param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.TextSearch.TextSearchTable.BlockAnd(System.String,System.String,System.Boolean)">
-            <summary>
-            Generates a logical block: 
-            var tsm = tran.TextSearch("MyTextSearchTable");
-            tsm.Block("choose").And(new DBreeze.TextSearch.BlockAnd("pill")).Or(tsm.BlockOr("blue red"))
-            .GetDocumentIDs
-            </summary>
-            <param name="containsWords">space separated words to be used by "contains" logic</param>
-            <param name="fullMatchWords">space separated words to be used by "full-match" logic</param>   
-            <param name="ignoreOnEmptyParameters">Block will not be counted in intersection calculations if has empty FullMatch and Contains words</param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.TextSearch.TextSearchTable.BlockAnd(System.Collections.Generic.IEnumerable{System.String},System.Collections.Generic.IEnumerable{System.String},System.Boolean)">
-            <summary>
-            Generates a logical block: 
-            var tsm = tran.TextSearch("MyTextSearchTable");
-            tsm.Block("choose").And(new DBreeze.TextSearch.BlockAnd("pill")).Or(tsm.BlockOr("blue red"))
-            .GetDocumentIDs
-            </summary>
-            <param name="containsWords">space separated words to be used by "contains" logic or startswith if words were stored by full-match logic</param>
-            <param name="fullMatchWords">space separated words to be used by "full-match" logic</param>
-            <param name="ignoreOnEmptyParameters">Block will not be counted in intersection calculations if has empty FullMatch and Contains words</param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.TextSearch.TextSearchTable.BlockOr(System.String,System.String,System.Boolean)">
-            <summary>
-            Generates a logical block: 
-            var tsm = tran.TextSearch("MyTextSearchTable");
-            tsm.Block("choose").And(new DBreeze.TextSearch.BlockAnd("pill")).Or(tsm.BlockOr("blue red"))
-            .GetDocumentIDs
-            </summary>
-            <param name="containsWords">space separated words to be used by "contains" logic or startswith if words were stored by full-match logic</param>
-            <param name="fullMatchWords">space separated words to be used by "full-match" logic</param>
-            <param name="ignoreOnEmptyParameters">Block will not be counted in intersection calculations if has empty FullMatch and Contains words</param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.TextSearch.TextSearchTable.BlockOr(System.Collections.Generic.IEnumerable{System.String},System.Collections.Generic.IEnumerable{System.String},System.Boolean)">
-            <summary>
-            Generates a logical block: 
-            var tsm = tran.TextSearch("MyTextSearchTable");
-            tsm.Block("choose").And(new DBreeze.TextSearch.BlockAnd("pill")).Or(tsm.BlockOr("blue red"))
-            .GetDocumentIDs
-            </summary>
-            <param name="containsWords">space separated words to be used by "contains" logic</param>
-            <param name="fullMatchWords">space separated words to be used by "full-match" logic</param>
-            <param name="ignoreOnEmptyParameters">Block will not be counted in intersection calculations if has empty FullMatch and Contains words</param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.TextSearch.TextSearchTable.WordsPrepare(System.Collections.Generic.IEnumerable{System.String},System.Boolean,System.Collections.Generic.Dictionary{System.String,System.Boolean}@)">
-            <summary>
-            
-            </summary>
-            <param name="searchKeywords"></param>
-            <param name="fullMatch"></param>
-            <param name="wordsList"></param>
-        </member>
         <member name="M:DBreeze.Transactions.ITransactable.ITRCommitFinished">
             <summary>
             Is called by Transaction Journal, to make root available for all and delete rollback file
@@ -4113,13 +4067,13 @@
         </member>
         <member name="F:DBreeze.Transactions.Transaction.ManagedThreadId">
             <summary>
-            Managed threadId of the transaction
+            Creating thread id. Assigning this field does not transfer the transaction.
             </summary>
         </member>
         <member name="F:DBreeze.Transactions.Transaction.CreatedUdt">
             <summary>
             DateTime.UtcNow.Ticks - time of transaction creation
-            Combination of ManagedThreadId and CreatedUdt, gives us unique transaction identifier
+            Used with the original thread id for diagnostics.
             </summary>
         </member>
         <member name="F:DBreeze.Transactions.Transaction._transactionType">
@@ -4136,7 +4090,7 @@
             <summary>
             Speeding up, space economy. Represents a mechanism helping to store entites into the memory, before insert or remove.
             Operations are flushed explicitly or by Commit (first removed, then inserted),
-            sorted by key ascending.
+            sorted by key ascending. Assigning a different sorter does not redirect transaction operations.
             </summary>
         </member>
         <member name="M:DBreeze.Transactions.Transaction.#ctor(System.Int32,DBreeze.Transactions.TransactionUnit,DBreeze.eTransactionTablesLockTypes,System.String[])">
@@ -4192,11 +4146,6 @@
             <para>$ - 1 or more symbols except slash (every symbol after $ will be cutted): Items$ U Items123;  Items$ !U Items123/Pictures </para>
             </summary>
             <param name="tablesNamesPatterns"></param>
-        </member>
-        <member name="M:DBreeze.Transactions.Transaction.AddOpenTable(System.String)">
-            <summary>
-            This must be called only if we use not cached opening
-            </summary>
         </member>
         <member name="F:DBreeze.Transactions.Transaction.transactionWriteTables">
             <summary>
@@ -4273,7 +4222,7 @@
         </member>
         <member name="M:DBreeze.Transactions.Transaction.RemoveRandomKeySorter``1(System.String,``0)">
             <summary>
-            Syntax-sugar for  this.RandomKeySorter.Remove(tableName, key, value);
+            Queue a removal in the original sorter owned by this transaction.
             
             Speeding up, space economy. Represents a mechanism helping to store entites into the memory, before insert or remove.
             Operations are flushed explicitly or by Commit (first removed, then inserted),
@@ -4407,7 +4356,7 @@
         </member>
         <member name="M:DBreeze.Transactions.Transaction.InsertRandomKeySorter``2(System.String,``0,``1)">
             <summary>
-            Syntax-sugar for  this.RandomKeySorter.Insert(tableName, key, value);
+            Queue an insert in the original sorter owned by this transaction.
             
             Speeding up, space economy. Represents a mechanism helping to store entites into the memory, before insert or remove.
             Operations are flushed explicitly or by Commit (first removed, then inserted),
@@ -4511,11 +4460,10 @@
         </member>
         <member name="M:DBreeze.Transactions.Transaction.Technical_SetTable_OverwriteIsNotAllowed(System.String)">
             <summary>
-            <para>After the end of transaction overwrite will be allowed again.</para>
-            <para>Concerns overwriting of values, trie search nodes and dataBlocks.</para>
-            <para>ref. documentation from [20130412]</para>
+            <para>Disables in-place updates of values, including InsertPart, trie nodes and dynamic blocks.</para>
+            <para>Applies to this table until the transaction is disposed. Commit and Rollback retain the setting.</para>
             </summary>
-            <param name="tableName"></param>      
+            <param name="tableName">Name of the table to configure.</param>
         </member>
         <member name="M:DBreeze.Transactions.Transaction.InsertPart``2(System.String,``0,``1,System.UInt32)">
             <summary>
@@ -4789,16 +4737,6 @@
             </summary>
             <param name="oldTableName">Source table name containing existing text search data</param>
             <param name="newTableName">Destination table name for the migrated data</param>        
-        </member>
-        <member name="M:DBreeze.Transactions.Transaction.TextSearchHandlerCommit">
-            <summary>
-            Is called before COMMIT only
-            </summary>
-        </member>
-        <member name="M:DBreeze.Transactions.Transaction.TextSearchHandlerAfterCommit">
-            <summary>
-            Is called after COMMIT
-            </summary>
         </member>
         <member name="M:DBreeze.Transactions.Transaction.Select``2(System.String,``0,System.Boolean)">
             <summary>
@@ -5141,14 +5079,21 @@
         </member>
         <member name="M:DBreeze.Transactions.Transaction.RestoreTableFromTheOtherFile(System.String,System.String,System.Boolean)">
             <summary>
-            <para>Experimenting. Replaces existing table with the other table, created out of this engine or from the table that belongs to the engine.</para>
-            <para>Reading threads of tableName will wait till this operation occurs.</para>
-            <para>Note that source table files will be deleted. </para>
-            <para>Use when source table is a temporary table.</para>
+            Replaces a disk table with a prepared local table. A successful replacement
+            consumes the source files and cannot be undone by transaction rollback.
+            Reserve the participating names and finish their writes before replacement.
+            The two sets of files, including .rol and .rhp, must be disjoint.
+            A missing destination may be created. An internal source keeps its name and number.
+            Until a writer reuses it or the engine reopens, reading the consumed name returns
+            no rows without creating files. Do not retry a completed replacement after restart.
+            Keep a backup. After interruption verify the destination before retrying.
+            With incremental backup enabled, the archive includes the entire replacement.
+            Archive finalization or donor cleanup can report an error after the destination has changed.
+            Reacquire rows and nested tables after the operation.
             </summary>
-            <param name="tableName"></param>
-            <param name="newTableFullPath">Depends on thisEngineTable argument, if thisEngineTable == true then full path to the file is supplied, otherwise only source-tableName</param>
-            <param name="thisEngineTable">default false, indicates that table belongs to the engine and all open file pointers on it will be closed, use with temporary tables.</param>
+            <param name="tableName">Name of the destination table.</param>
+            <param name="newTableFullPath">An internal table name when sourceTableBelongsToEngine is true, otherwise a path outside this engine's registered table files.</param>
+            <param name="sourceTableBelongsToEngine">True to use a temporary table of this engine.</param>
         </member>
         <member name="T:DBreeze.Transactions.Transaction.VectorTableParameters`1">
             <summary>
@@ -5170,7 +5115,7 @@
         </member>
         <member name="F:DBreeze.Transactions.Transaction.VectorTableParameters`1.BucketSize">
             <summary>
-            <para>Vectors connections are grouped into buckets. Each bucket can hold up to BucketSize quantity (can be increased after inserts).</para>
+            <para>Positive threshold for assigning insert batches. A batch can exceed it. Reads use stored buckets regardless of the threshold.</para>
             <para>Each bucket is computed in parallel by CPU processors mentioned in QuantityOfLogicalProcessorToCompute</para>
             <para>Buckets are created automatically.</para>
             <para>Default is 100000</para>
@@ -5189,29 +5134,29 @@
         <member name="F:DBreeze.Transactions.Transaction.VectorTableParameters`1.TurboQuant">
             <summary>
             <para>TurboQuant quantization configuration.</para>
-            <para>Default (BitWidth=0): disabled, full precision, backward compatible.</para>
-            <para>Set BitWidth to 1..8 to enable TurboQuant quantization for memory-efficient vector storage.</para>
+            <para>Local float vectors only. Mode.None (default) or non-positive BitWidth disables quantization.</para>
+            <para>Supported BitWidth is 1..8 for MSE and 1..9 for InnerProduct (including the sign bit).</para>
             <para>Mode.MSE: Optimized for minimizing L2 reconstruction error. Use for general compression.</para>
             <para>Mode.InnerProduct: Unbiased inner product estimation via two-stage MSE+QJL. Use for KNN search.</para>
             </summary>
         </member>
-        <member name="M:DBreeze.Transactions.Transaction.InitVectorTranF``1(System.String,DBreeze.Transactions.Transaction.VectorTableParameters{System.Single[]})">
+        <member name="M:DBreeze.Transactions.Transaction.InitVectorTranF``1(System.String,DBreeze.Transactions.Transaction.VectorTableParameters{System.Single[]},DBreeze.HNSW.VectorTran.Access)">
             <summary>
             
             </summary>
             <typeparam name="TVector"></typeparam>
             <param name="tableName"></param>
             <param name="vectorTableParameters"></param>
-            <returns></returns>
+            <param name="access">Identifies the settings needed for this operation.</param>
         </member>
-        <member name="M:DBreeze.Transactions.Transaction.InitVectorTranD``1(System.String,DBreeze.Transactions.Transaction.VectorTableParameters{System.Double[]})">
+        <member name="M:DBreeze.Transactions.Transaction.InitVectorTranD``1(System.String,DBreeze.Transactions.Transaction.VectorTableParameters{System.Double[]},DBreeze.HNSW.VectorTran.Access)">
             <summary>
             
             </summary>
             <typeparam name="TVector"></typeparam>
             <param name="tableName"></param>
             <param name="vectorTableParameters"></param>
-            <returns></returns>
+            <param name="access">Identifies the settings needed for this operation.</param>
         </member>
         <member name="M:DBreeze.Transactions.Transaction.VectorsCount``1(System.String,DBreeze.Transactions.Transaction.VectorTableParameters{``0},System.Boolean)">
             <summary>
@@ -5222,6 +5167,7 @@
             <param name="vectorTableParameters"></param>
             <returns></returns>
             <exception cref="T:System.NotSupportedException"></exception>
+            <remarks>Both supported array types count the same nodes in this table.</remarks>
         </member>
         <member name="M:DBreeze.Transactions.Transaction.VectorsGetByExternalId``1(System.String,System.Collections.Generic.List{System.Int64},DBreeze.Transactions.Transaction.VectorTableParameters{``0},System.Boolean)">
             <summary>
@@ -5251,6 +5197,7 @@
             
             </summary>
             <param name="tableName"></param>
+            <remarks>Within one call, the last vector for each external ID wins. All coordinates must be finite and all inputs must have the same valid dimension.</remarks>
             <param name="vectors">(long ExternalId of the Vector, float[] vector itself - will be auto normalized)</param>
             <param name="vectorTableParameters"></param>
             <remarks>
@@ -5263,6 +5210,7 @@
             
             </summary>
             <param name="tableName"></param>
+            <remarks>Within one call, the last vector for each external ID wins. All coordinates must be finite and all inputs must have the same valid dimension.</remarks>
             <param name="vectors">(long ExternalId of the Vector, double[] vector itself - will be auto normalized)</param>
             <param name="vectorTableParameters"></param>
             <remarks>
@@ -5279,13 +5227,14 @@
             <param name="externalIds"></param>
             <param name="vectorTableParameters"></param>
             <exception cref="T:System.NotSupportedException"></exception>
+            <remarks>Soft deletion uses the table's shared metadata and does not load coordinates.</remarks>
         </member>
         <member name="M:DBreeze.Transactions.Transaction.VectorsSearchSimilar(System.String,System.Single[],System.Int32,DBreeze.Transactions.Transaction.VectorTableParameters{System.Single[]},System.Boolean)">
             <summary>
             
             </summary>
             <param name="tableName"></param>
-            <param name="queryVector">find vectors in db closest to queryVector. queryVector will be auto-normalized</param>
+            <param name="queryVector">A nonempty vector of finite coordinates with the same dimension as the index. The query is normalized automatically.</param>
             <param name="quantity">finds 'quantity' closest vectors</param>
             <param name="vectorTableParameters"></param>
             <returns>Returns ExternalIDs of closest vectors to the queryVector and distance between them sorted ascending</returns>
@@ -5295,7 +5244,7 @@
             
             </summary>
             <param name="tableName"></param>
-            <param name="queryVector">find vectors in db closest to queryVector. queryVector will be auto-normalized</param>
+            <param name="queryVector">A nonempty vector of finite coordinates with the same dimension as the index. The query is normalized automatically.</param>
             <param name="quantity">finds 'quantity' closest vectors</param>
             <param name="vectorTableParameters"></param>
             <returns>Returns ExternalIDs of closest vectors to the queryVector and distance between them sorted ascending</returns>        
@@ -5314,7 +5263,7 @@
         </member>
         <member name="F:DBreeze.Transactions.TransactionsCoordinator._transactions">
             <summary>
-            Dictionary of all active transactions. Key is ManagedThreadId
+            Active transactions indexed by their original thread id.
             </summary>
         </member>
         <member name="P:DBreeze.Transactions.TransactionsCoordinator.GetSchema">
@@ -5332,41 +5281,28 @@
             <param name="tables"></param>
             <returns></returns>
         </member>
-        <member name="M:DBreeze.Transactions.TransactionsCoordinator.GetTransactionUnit(System.Int32)">
-            <summary>
-            
-            </summary>
-            <param name="transactionThreadId"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Transactions.TransactionsCoordinator.UnregisterTransaction(System.Int32)">
-            <summary>
-            
-            </summary>
-            <param name="transactionThreadId"></param>
-        </member>
         <member name="M:DBreeze.Transactions.TransactionsCoordinator.UnregisterAllTransactions">
             <summary>
             Is called by the engine on Dispose.
             </summary>
         </member>
-        <member name="M:DBreeze.Transactions.TransactionsCoordinator.RegisterWriteTablesForTransaction(System.Int32,System.Collections.Generic.List{System.String},System.Boolean)">
+        <member name="M:DBreeze.Transactions.TransactionsCoordinator.RegisterWriteTablesForTransaction(DBreeze.Transactions.TransactionUnit,System.Collections.Generic.List{System.String},System.Boolean)">
             <summary>
             Access synchronizer.
             All calls of the WRITE LOCATOR come over this function.
             </summary>
-            <param name="transactionThreadId"></param>
+            <param name="owner">The requesting transaction registration.</param>
             <param name="tablesNames"></param>
         </member>
-        <member name="M:DBreeze.Transactions.TransactionsCoordinator.GetTable_WRITE(System.String,System.Int32)">
+        <member name="M:DBreeze.Transactions.TransactionsCoordinator.GetTable_WRITE(System.String,DBreeze.Transactions.TransactionUnit)">
             <summary>
             Can return NULL (if DbIsNotOperatable)
             </summary>
             <param name="tableName"></param>
-            <param name="transactionThreadId"></param>
+            <param name="owner"></param>
             <returns></returns>
         </member>
-        <member name="M:DBreeze.Transactions.TransactionsCoordinator.GetTable_READ(System.String,System.Int32,System.Boolean)">
+        <member name="M:DBreeze.Transactions.TransactionsCoordinator.GetTable_READ(System.String,DBreeze.Transactions.TransactionUnit,System.Boolean)">
             <summary>
             Can return NULL if table doesn't exist
             Can return NULL (if DbIsNotOperatable)
@@ -5376,7 +5312,7 @@
             2. Table is not created, if doesn't exist.
             </summary>
             <param name="tableName"></param>
-            <param name="transactionThreadId"></param>
+            <param name="owner"></param>
             <param name="ignoreThreadIdCheck"></param>
             <returns></returns>
         </member>
@@ -5385,29 +5321,23 @@
             Normal Engine Stop, usually in case of Main Thread or DLL disposing
             </summary>
         </member>
-        <member name="F:DBreeze.Transactions.TransactionsJournal.MaxlengthOfTransactionFile">
-            <summary>
-            We try to clear tranasction file, when its length is more then 10MB and if it's possible
-            </summary>
-        </member>
-        <member name="F:DBreeze.Transactions.TransactionsJournal._transactionsTables">
-            <summary>
-            Key: transaction number, counting up from the engine start
-            Value: Dictionary containing as a Key usertableName, as value link to the table
-            </summary>
-        </member>
         <member name="M:DBreeze.Transactions.TransactionsJournal.AddTableForTransaction(System.UInt64,DBreeze.Transactions.ITransactable)">
             <summary>
-            Every table inside of the transaction before calling Transaction Commit, goes to this in-memory dictionary
+            Register a participant before the group starts finalizing.
             </summary>
-            <param name="tranNumber"></param>
-            <param name="table"></param>
+        </member>
+        <member name="M:DBreeze.Transactions.TransactionsJournal.FinishTransaction(System.UInt64)">
+            <summary>
+            Persist the decision and finalize participants in registration order.
+            A retry resumes at the first participant that did not return successfully.
+            In an additional remote journal only registered table names are recoverable.
+            Other callbacks participate in this instance only and are not replayed on startup.
+            </summary>
         </member>
         <member name="M:DBreeze.Transactions.TransactionsJournal.RemoveTransactionFromDictionary(System.UInt64)">
             <summary>
-            Used in case of failed transaction of multiple tables, to clean in-memory dictionary
+            Cancel a registration before a durable decision has been made.
             </summary>
-            <param name="tranNumber"></param>
         </member>
         <member name="M:DBreeze.Transactions.TransactionsJournal.GetTransactionNumber">
             <summary>
@@ -5450,17 +5380,6 @@
             It holds all tables marked for possible mutations
             </summary>
         </member>
-        <member name="F:DBreeze.Transactions.TransactionUnit._transactionWriteTablesAwaitingReservation">
-            <summary>
-            List of tables which are waiting for reservation for writing, we need it to predict deadlock situations.
-            </summary>
-        </member>
-        <member name="M:DBreeze.Transactions.TransactionUnit.AddTransactionWriteTablesAwaitingReservation(System.Collections.Generic.List{System.String})">
-            <summary>
-            Used by TransactionCoordinator.RegisterWriteTablesForTransaction
-            </summary>
-            <param name="tablesNames"></param>
-        </member>
         <member name="M:DBreeze.Transactions.TransactionUnit.AddTransactionWriteTable(System.String,DBreeze.Transactions.ITransactable)">
             <summary>
             Adds a table which will take place in transaction operations.
@@ -5469,14 +5388,6 @@
             </summary>
             <param name="tableName"></param>
             <param name="table">if null - will be added to Reservation table</param>
-        </member>
-        <member name="M:DBreeze.Transactions.TransactionUnit.GetTransactionWriteTables">
-            <summary>
-            Doesn't need pattern check
-            Returns all tables which took place in write operation for the current transaction
-            Without reserved as Text tables only which have real ITransactable inside
-            </summary>
-            <returns></returns>
         </member>
         <member name="P:DBreeze.Transactions.TransactionUnit.TransactionWriteTablesCount">
             <summary>
@@ -5490,12 +5401,6 @@
             Used inside of Transaction, we can choose fot READ or READ_SYNCHRO for READ FUNCs
             </summary>
             <param name="tableName"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Transactions.TransactionUnit.GetTransactionWriteTablesNames">
-            <summary>
-            Returns only table names for reservation
-            </summary>
             <returns></returns>
         </member>
         <member name="M:DBreeze.Transactions.TransactionUnit.Commit">
@@ -5521,14 +5426,6 @@
              rootless reader did not decode entities; current readers round-trip them.
              </summary>
         </member>
-        <member name="M:DBreeze.TransactionTablesLocker.AddSession(DBreeze.eTransactionTablesLockTypes,System.String[])">
-            <summary>
-            
-            </summary>
-            <param name="lockType"></param>
-            <param name="tables"></param>
-            <returns>false if thread grants access, false if thread is in a queue</returns>
-        </member>
         <member name="M:DBreeze.TransactionTablesLocker.RemoveSession">
             <summary>
             
@@ -5549,6 +5446,312 @@
             Identifies any type of RootNode in different tries
             </summary>
         </member>
+        <member name="T:DBreeze.Utils.Biser">
+            <summary>
+            Custom binary serializer of well known types
+            </summary>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.GetVarintBytes(System.UInt64)">
+            <summary>
+            Uses protobuf concepts
+            </summary>
+            <param name="value"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.ToTarget(System.Byte[],System.Int32)">
+            <summary>
+            ToTarget
+            </summary>
+            <param name="bytes"></param>
+            <param name="sizeBites"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Encode_DICT_PROTO_STRING_BYTEARRAYHASHSET(System.Collections.Generic.IDictionary{System.String,System.Collections.Generic.List{System.Byte[]}},DBreeze.Utils.Compression.eCompressionMethod)">
+            <summary>
+            Proto encoding of Dictionary [string, List[byte[]]].
+            Hashset can be null, after decoding istantiated, zero-length hashset will be returned in this case.
+            </summary>
+            <param name="d"></param>
+            <param name="compression"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decode_DICT_PROTO_STRING_BYTEARRAYHASHSET(System.Byte[],System.Collections.Generic.IDictionary{System.String,System.Collections.Generic.List{System.Byte[]}},DBreeze.Utils.Compression.eCompressionMethod)">
+            <summary>
+            Decodes byte[] into  Dictionary [string, List[byte[]]]
+            </summary>
+            <param name="encB"></param>
+            <param name="retD"></param>
+            <param name="compression"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Encode_DICT_PROTO_STRING_UINTHASHSET(System.Collections.Generic.IDictionary{System.String,System.Collections.Generic.HashSet{System.UInt32}},DBreeze.Utils.Compression.eCompressionMethod)">
+            <summary>
+            Proto encoding of Dictionary [string, HashSet[uint]].
+            Hashset can be null, after decoding istantiated, zero-length hashset will be returned in this case.
+            </summary>
+            <param name="d"></param>
+            <param name="compression"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decode_DICT_PROTO_STRING_UINTHASHSET(System.Byte[],System.Collections.Generic.IDictionary{System.String,System.Collections.Generic.HashSet{System.UInt32}},DBreeze.Utils.Compression.eCompressionMethod)">
+            <summary>
+            Decodes byte[] into  Dictionary [string, HashSet[uint]]
+            </summary>
+            <param name="encB"></param>
+            <param name="retD"></param>
+            <param name="compression"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Encode_DICT_PROTO_UINT_BYTEARRAY(System.Collections.Generic.IDictionary{System.UInt32,System.Byte[]},DBreeze.Utils.Compression.eCompressionMethod)">
+            <summary>
+            Proto encoding of Dictionary [uint, byte[]].
+            Use when key is less then 4 bytes (less then 268mln).
+            Value byte[0] will be presented as null after decoding
+            </summary>
+            <param name="d"></param>
+            <param name="compression">compression method extra applied to the outgoing byte array</param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decode_DICT_PROTO_UINT_BYTEARRAY(System.Byte[],System.Collections.Generic.IDictionary{System.UInt32,System.Byte[]},DBreeze.Utils.Compression.eCompressionMethod)">
+            <summary>
+            Used when parameter is encoded with Encode_DICT_PROTO_UINT_BYTEARRAY.
+            Returns Dictionary [uint, byte[]]
+            </summary>
+            <param name="encB"></param>
+            <param name="retD">Instantiated Dictionary must be supplied and will be returned filled</param>        
+            <param name="compression">compression method supplied by Encode_DICT_PROTO_UINT_BYTEARRAY</param>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Encode_PROTO_ListByteArray(System.Collections.Generic.IList{System.Byte[]})">
+            <summary>
+            null elements equal to new byte[0]
+            </summary>
+            <param name="d"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decode_PROTO_ListByteArray(System.Byte[])">
+            <summary>
+            null elements equal to new byte[0]
+            </summary>
+            <param name="encB"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.GetVarintBytes(System.UInt32)">
+            <summary>
+            Returns the specified 32-bit unsigned value as varint encoded array of bytes.
+            Uses protobuf concepts
+            </summary>
+            <param name="value"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.GetVarintBytes(System.Int64)">
+            <summary>
+            Returns the specified 64-bit signed value as varint encoded array of bytes.   
+            </summary>
+            <param name="value">64-bit signed value</param>
+            <returns>Varint array of bytes.</returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.ToUInt32(System.Byte[])">
+            <summary>
+            Uses protobuf concepts
+            </summary>
+            <param name="bytes"></param>
+            <returns></returns>
+        </member>
+        <member name="T:DBreeze.Utils.Biser.Decoder">
+            <summary>
+            Biser.Decoder
+            </summary>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decoder.#ctor(System.Byte[])">
+            <summary>Reads Biser fields from the supplied byte array.</summary>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decoder.CheckNull">
+            <summary>
+            Is used for checking next collection on null, before getting one of the itterators.
+            </summary>
+            <returns>true if null</returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decoder.GetCollection(System.Boolean)">
+            <summary>
+            Universal, but a bit slower (because of the yield returns) than those ones with IDictionary or IList
+            </summary>
+            <param name="isNullChecked"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decoder.GetCollection``1(System.Func{``0},System.Collections.Generic.IList{``0},System.Boolean)">
+            <summary>
+            
+            </summary>
+            <typeparam name="K"></typeparam>
+            <param name="fk"></param>
+            <param name="lst"></param>
+            <param name="isNullChecked"></param>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decoder.GetCollection``2(System.Func{``0},System.Func{``1},System.Collections.Generic.IDictionary{``0,``1},System.Boolean)">
+            <summary>
+            
+            </summary>
+            <typeparam name="K"></typeparam>
+            <typeparam name="V"></typeparam>
+            <param name="fk"></param>
+            <param name="fv"></param>
+            <param name="dict"></param>
+            <param name="isNullChecked"></param>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decoder.JSGetLong">
+            <summary>
+             Javascript Biser decoder
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decoder.JSGetString">
+            <summary>
+            Javascript Biser decoder
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.Decoder.JSGetDouble">
+            <summary>
+             Javascript Biser decoder
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="T:DBreeze.Utils.Biser.Encoder">
+            <summary>
+            Biser.Encoder
+            </summary>
+        </member>
+        <member name="T:DBreeze.Utils.Biser.JsonDecoder">
+            <summary>
+            Biser JSON decoder
+            </summary>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonDecoder.SkipValue">
+            <summary>
+            Must be used as a default call, while analyzing Dictionary key or the Class property
+            </summary>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonDecoder.SkipDelimiter">
+            <summary>
+            Skips :
+            </summary>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonDecoder.GetDictionary``1(System.Boolean)">
+            <summary>
+            Returns Key, Value must be retrieved extra
+            </summary>
+            <typeparam name="K">Dictionary Key type</typeparam>
+            <returns></returns>
+        </member>
+        <member name="T:DBreeze.Utils.Biser.JsonEncoder">
+            <summary>
+            Biser JSON Encoder
+            </summary>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add(System.String,System.Collections.Generic.Dictionary{System.String,System.Action})">
+            <summary>
+            To supply heterogen values inside of Dictionary
+            </summary>
+            <typeparam name="V"></typeparam>
+            <param name="propertyName"></param>
+            <param name="val"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add(System.Collections.Generic.Dictionary{System.String,System.Action})">
+            <summary>
+            To supply heterogen values inside of Dictionary
+            </summary>
+            <param name="val"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add(System.String,System.Collections.Generic.List{System.Action})">
+            <summary>
+            Supplies heterogonenous array elements
+            </summary>
+            <param name="propertyName"></param>
+            <param name="val"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add(System.Collections.Generic.List{System.Action})">
+            <summary>
+             Supplies heterogonenous array elements
+            </summary>
+            <param name="val"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add``2(System.String,System.Collections.Generic.IDictionary{``0,``1},System.Action{``1})">
+            <summary>
+            Adds Dictionary each Key will be transformed into String
+            </summary>
+            <typeparam name="K"></typeparam>
+            <typeparam name="V"></typeparam>
+            <param name="propertyName"></param>
+            <param name="val"></param>
+            <param name="f"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add``2(System.Collections.Generic.IDictionary{``0,``1},System.Action{``1})">
+            <summary>
+             Adds Dictionary each Key will be transformed into String
+            </summary>
+            <typeparam name="K"></typeparam>
+            <typeparam name="V"></typeparam>
+            <param name="val"></param>
+            <param name="f"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add(System.String,DBreeze.Utils.Biser.IJsonEncoder)">
+            <summary>
+            Adds class implementing IJsonEncoder
+            </summary>
+            <param name="propertyName"></param>
+            <param name="val"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add``1(System.String,System.Collections.Generic.IEnumerable{``0},System.Action{``0})">
+            <summary>
+            Supply array and transformation function, one for each array element
+            </summary>
+            <typeparam name="T"></typeparam>
+            <param name="propertyName"></param>
+            <param name="val"></param>
+            <param name="f"></param>
+            <returns></returns>
+        </member>
+        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add``1(System.Collections.Generic.IEnumerable{``0},System.Action{``0})">
+            <summary>
+             Supply array and transformation function, one for each array element
+            </summary>
+            <typeparam name="T"></typeparam>
+            <param name="val"></param>
+            <param name="f"></param>
+            <returns></returns>
+        </member>
+        <member name="T:DBreeze.Utils.Biser.JsonSettings">
+            <summary>
+            JsonSettings
+            </summary>
+        </member>
+        <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.Default">
+            <summary>
+            Default /Date(...)/
+            </summary>
+        </member>
+        <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.ISO">
+            <summary>
+            ISO Format: "2018-06-05T17:44:15.4430000Z" or "2018-06-05T17:44:15.4430000+02:00"
+            </summary>
+        </member>
+        <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.EpochTime">
+            <summary>
+            Unix epoch delta in ticks, truncated to whole milliseconds and written as UInt64.
+            </summary>
+        </member>
+        <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.Javascript">
+            <summary>
+            Each local time must be converted into UTC and then represented as ISO
+            </summary>
+        </member>
         <member name="T:DBreeze.Utils.BloomFilter.Filter`1.HashFunction">
             <summary>
             A function that can be used to hash input.
@@ -5558,22 +5761,21 @@
         </member>
         <member name="M:DBreeze.Utils.BloomFilter.Filter`1.#ctor(System.Int32)">
             <summary>
-            Creates a new Bloom filter, specifying an error rate of 1/capacity, using the optimal size for the underlying data structure based on the desired capacity and error rate, as well as the optimal number of hash functions.
+            Creates a new Bloom filter, specifying an error rate of 1/capacity (0.5 for capacity 1), using the optimal size for the underlying data structure based on the desired capacity and error rate, as well as the optimal number of hash functions.
             A secondary hash function will be provided for you if your type T is either string or int. Otherwise an exception will be thrown. If you are not using these types please use the overload that supports custom hash functions.
             </summary>
             <param name="capacity">The anticipated number of items to be added to the filter. More than this number of items can be added, but the error rate will exceed what is expected.</param>
         </member>
         <member name="M:DBreeze.Utils.BloomFilter.Filter`1.#ctor(System.Int32,System.Int32)">
             <summary>
-            Creates a new Bloom filter, using the optimal size for the underlying data structure based on the desired capacity and error rate, as well as the optimal number of hash functions.
-            A secondary hash function will be provided for you if your type T is either string or int. Otherwise an exception will be thrown. If you are not using these types please use the overload that supports custom hash functions.
+            Kept for compatibility. No integer is strictly between zero and one.
+            Use the overload with a fractional rate and a secondary hash function
+            (null for the default int or string implementation).
             </summary>
-            <param name="capacity">The anticipated number of items to be added to the filter. More than this number of items can be added, but the error rate will exceed what is expected.</param>
-            <param name="errorRate">The accepable false-positive rate (e.g., 0.01F = 1%)</param>
         </member>
         <member name="M:DBreeze.Utils.BloomFilter.Filter`1.#ctor(System.Int32,DBreeze.Utils.BloomFilter.Filter{`0}.HashFunction)">
             <summary>
-            Creates a new Bloom filter, specifying an error rate of 1/capacity, using the optimal size for the underlying data structure based on the desired capacity and error rate, as well as the optimal number of hash functions.
+            Creates a new Bloom filter, specifying an error rate of 1/capacity (0.5 for capacity 1), using the optimal size for the underlying data structure based on the desired capacity and error rate, as well as the optimal number of hash functions.
             </summary>
             <param name="capacity">The anticipated number of items to be added to the filter. More than this number of items can be added, but the error rate will exceed what is expected.</param>
             <param name="hashFunction">The function to hash the input values. Do not use GetHashCode(). If it is null, and T is string or int a hash function will be provided for you.</param>
@@ -5816,7 +6018,7 @@
         </member>
         <member name="M:DBreeze.Utils.BytesProcessing.indexOfStringInByteArray(System.Byte[],System.String,System.Text.Encoding)">
             <summary>
-            If not found returns -1
+            Returns the byte offset, or -1 if the encoded pattern is empty or not found.
             </summary>
             <param name="ar"></param>
             <param name="search"></param>
@@ -5825,7 +6027,7 @@
         </member>
         <member name="M:DBreeze.Utils.BytesProcessing.IndexOfStringInByteArray(System.Byte[],System.String,System.Text.Encoding)">
             <summary>
-            If not found returns -1
+            Returns the byte offset, or -1 if the encoded pattern is empty or not found.
             </summary>
             <param name="ar"></param>
             <param name="search"></param>
@@ -6080,13 +6282,6 @@
             Converts sortable byte[15] to decimal
             </summary>
         </member>
-        <member name="M:DBreeze.Utils.BytesProcessing.To_Decimal_BigEndian(System.ReadOnlySpan{System.Byte})">
-            <summary>
-            Converts sortable byte[15] to decimal
-            </summary>
-            <param name="input"></param>
-            <returns></returns>
-        </member>
         <member name="M:DBreeze.Utils.BytesProcessing.To_Decimal_BigEndian_NULL(System.Byte[])">
             <summary>
             Converts sortable byte[16] to decimal? if byte array length is not 16 returns null
@@ -6139,14 +6334,14 @@
         </member>
         <member name="M:DBreeze.Utils.BytesProcessing.ByteArrayToDoubleArray(System.Byte[])">
             <summary>
-            Converts double[] to byte[]. Reversed DoubleArrayToByteArray
+            Copies whole doubles from their native byte representation.
             </summary>
             <param name="byteArray"></param>
             <returns></returns>
         </member>
         <member name="M:DBreeze.Utils.BytesProcessing.DoubleArrayToByteArray(System.Double[])">
             <summary>
-            Converts byte[] to double[]. Reversed ByteArrayToDoubleArray
+            Copies all doubles to a byte array in native order.
             </summary>
             <param name="doubleArray"></param>
             <returns></returns>
@@ -6387,10 +6582,8 @@
         </member>
         <member name="M:DBreeze.Utils.BytesProcessing.To_16_bytes_array_BigEndian(System.Nullable{System.Decimal})">
             <summary>
-            Converts  decimal? to sortable byte[16] 
+            Converts decimal? to sortable byte[16].
             </summary>
-            <param name="input"></param>
-            <returns></returns>
         </member>
         <member name="M:DBreeze.Utils.BytesProcessing.To_9_bytes_array_BigEndian(System.Double)">
             <summary>
@@ -6418,14 +6611,6 @@
              Converts float? to sortable byte[5]
             </summary>
             <param name="input"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.BytesProcessing.TruncateUTF8(System.String,System.Int32)">
-            <summary>
-            Truncates UTF-8 strign up to special maxSizeInBytes due to UTF-8 specification. 
-            </summary>
-            <param name="text"></param>
-            <param name="maxSizeInBytes"></param>
             <returns></returns>
         </member>
         <member name="M:DBreeze.Utils.BytesProcessing.To_FixedSizeColumn(System.String,System.Int16,System.Boolean)">
@@ -6540,16 +6725,9 @@
         </member>
         <member name="M:DBreeze.Utils.BytesProcessing.BytesAction_GoOneBitDown_NoArrayGrow_BigEndian(System.Byte[])">
             <summary>
-            Extracts 1 bit
-            Returns: {0} -> null
-            Returns: {0,0,0,0} -> null
-            Returns: {254} -> {253}
-            Returns: {1} -> {0}
-            Returns: {121,456} -> {121,455}
-            Returns: {121,0} -> {120,255}
+            Subtracts one from an unsigned big-endian number, preserving its byte width.
+            Returns null for a null, empty or all-zero input.
             </summary>
-            <param name="bt"></param>
-            <returns></returns>
         </member>
         <member name="M:DBreeze.Utils.BytesProcessing.BytesAction_GoUpNextByteStart_NoArrayGrow_BigEndian(System.Byte[],System.Int32)">
             <summary>
@@ -6717,7 +6895,7 @@
         </member>
         <member name="M:DBreeze.Utils.DeepCopyByExpressionTrees.CloneByExpressionTree``1(``0,System.Collections.Generic.Dictionary{System.Object,System.Object})">
             <summary>
-            Creates a deep copy of an object (Works 3 times faster than ProtobufClone).
+            Creates a deep copy of an object.
             </summary>
         </member>
         <member name="M:DBreeze.Utils.JsonSerializator.SerializeMJSON(System.Object)">
@@ -6836,11 +7014,6 @@
             <param name="replaceWith"></param>
             <returns></returns>
         </member>
-        <member name="M:DBreeze.Utils.XmlSerializator.SerializeXml(System.Object)">
-            <summary>
-            High-performance XML serialization
-            </summary>
-        </member>
         <member name="M:DBreeze.Utils.XmlSerializator.SerializeXml_List(System.Collections.Generic.List{System.String})">
             <summary>
             Special support old DBreeze schemas
@@ -6893,320 +7066,6 @@
             </summary>
             <param name="data"></param>
             <returns></returns>
-        </member>
-        <member name="T:DBreeze.Utils.Biser">
-            <summary>
-            Custom binary serializer of well known types
-            </summary>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.GetVarintBytes(System.UInt64)">
-            <summary>
-            Uses protobuf concepts
-            </summary>
-            <param name="value"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.ToTarget(System.Byte[],System.Int32)">
-            <summary>
-            ToTarget
-            </summary>
-            <param name="bytes"></param>
-            <param name="sizeBites"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Encode_DICT_PROTO_STRING_BYTEARRAYHASHSET(System.Collections.Generic.IDictionary{System.String,System.Collections.Generic.List{System.Byte[]}},DBreeze.Utils.Compression.eCompressionMethod)">
-            <summary>
-            Proto encoding of Dictionary [string, List[byte[]]].
-            Hashset can be null, after decoding istantiated, zero-length hashset will be returned in this case.
-            </summary>
-            <param name="d"></param>
-            <param name="compression"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decode_DICT_PROTO_STRING_BYTEARRAYHASHSET(System.Byte[],System.Collections.Generic.IDictionary{System.String,System.Collections.Generic.List{System.Byte[]}},DBreeze.Utils.Compression.eCompressionMethod)">
-            <summary>
-            Decodes byte[] into  Dictionary [string, List[byte[]]]
-            </summary>
-            <param name="encB"></param>
-            <param name="retD"></param>
-            <param name="compression"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Encode_DICT_PROTO_STRING_UINTHASHSET(System.Collections.Generic.IDictionary{System.String,System.Collections.Generic.HashSet{System.UInt32}},DBreeze.Utils.Compression.eCompressionMethod)">
-            <summary>
-            Proto encoding of Dictionary [string, HashSet[uint]].
-            Hashset can be null, after decoding istantiated, zero-length hashset will be returned in this case.
-            </summary>
-            <param name="d"></param>
-            <param name="compression"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decode_DICT_PROTO_STRING_UINTHASHSET(System.Byte[],System.Collections.Generic.IDictionary{System.String,System.Collections.Generic.HashSet{System.UInt32}},DBreeze.Utils.Compression.eCompressionMethod)">
-            <summary>
-            Decodes byte[] into  Dictionary [string, HashSet[uint]]
-            </summary>
-            <param name="encB"></param>
-            <param name="retD"></param>
-            <param name="compression"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Encode_DICT_PROTO_UINT_BYTEARRAY(System.Collections.Generic.IDictionary{System.UInt32,System.Byte[]},DBreeze.Utils.Compression.eCompressionMethod)">
-            <summary>
-            Proto encoding of Dictionary [uint, byte[]].
-            Use when key is less then 4 bytes (less then 268mln).
-            Value byte[0] will be presented as null after decoding
-            </summary>
-            <param name="d"></param>
-            <param name="compression">compression method extra applied to the outgoing byte array</param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decode_DICT_PROTO_UINT_BYTEARRAY(System.Byte[],System.Collections.Generic.IDictionary{System.UInt32,System.Byte[]},DBreeze.Utils.Compression.eCompressionMethod)">
-            <summary>
-            Used when parameter is encoded with Encode_DICT_PROTO_UINT_BYTEARRAY.
-            Returns Dictionary [uint, byte[]]
-            </summary>
-            <param name="encB"></param>
-            <param name="retD">Instantiated Dictionary must be supplied and will be returned filled</param>        
-            <param name="compression">compression method supplied by Encode_DICT_PROTO_UINT_BYTEARRAY</param>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Encode_PROTO_ListByteArray(System.Collections.Generic.IList{System.Byte[]})">
-            <summary>
-            null elements equal to new byte[0]
-            </summary>
-            <param name="d"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decode_PROTO_ListByteArray(System.Byte[])">
-            <summary>
-            null elements equal to new byte[0]
-            </summary>
-            <param name="encB"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.GetVarintBytes(System.UInt32)">
-            <summary>
-            Returns the specified 32-bit unsigned value as varint encoded array of bytes.
-            Uses protobuf concepts
-            </summary>
-            <param name="value"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.GetVarintBytes(System.Int64)">
-            <summary>
-            Returns the specified 64-bit signed value as varint encoded array of bytes.   
-            </summary>
-            <param name="value">64-bit signed value</param>
-            <returns>Varint array of bytes.</returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.ToUInt32(System.Byte[])">
-            <summary>
-            Uses protobuf concepts
-            </summary>
-            <param name="bytes"></param>
-            <returns></returns>
-        </member>
-        <member name="T:DBreeze.Utils.Biser.Decoder">
-            <summary>
-            Biser.Decoder
-            </summary>
-        </member>
-        <member name="F:DBreeze.Utils.Biser.Decoder.qb">
-            <summary>
-            Quantity of bytes needed to form latest varint
-            </summary>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decoder.#ctor(System.Byte[])">
-            <summary>
-            
-            </summary>
-            <param name="encoded"></param>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decoder.CheckNull">
-            <summary>
-            Is used for checking next collection on null, before getting one of the itterators.
-            </summary>
-            <returns>true if null</returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decoder.GetCollection(System.Boolean)">
-            <summary>
-            Universal, but a bit slower (because of the yield returns) than those ones with IDictionary or IList
-            </summary>
-            <param name="isNullChecked"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decoder.GetCollection``1(System.Func{``0},System.Collections.Generic.IList{``0},System.Boolean)">
-            <summary>
-            
-            </summary>
-            <typeparam name="K"></typeparam>
-            <param name="fk"></param>
-            <param name="lst"></param>
-            <param name="isNullChecked"></param>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decoder.GetCollection``2(System.Func{``0},System.Func{``1},System.Collections.Generic.IDictionary{``0,``1},System.Boolean)">
-            <summary>
-            
-            </summary>
-            <typeparam name="K"></typeparam>
-            <typeparam name="V"></typeparam>
-            <param name="fk"></param>
-            <param name="fv"></param>
-            <param name="dict"></param>
-            <param name="isNullChecked"></param>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decoder.JSGetLong">
-            <summary>
-             Javascript Biser decoder
-            </summary>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decoder.JSGetString">
-            <summary>
-            Javascript Biser decoder
-            </summary>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.Decoder.JSGetDouble">
-            <summary>
-             Javascript Biser decoder
-            </summary>
-            <returns></returns>
-        </member>
-        <member name="T:DBreeze.Utils.Biser.Encoder">
-            <summary>
-            Biser.Encoder
-            </summary>
-        </member>
-        <member name="T:DBreeze.Utils.Biser.JsonDecoder">
-            <summary>
-            Biser JSON decoder
-            </summary>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonDecoder.SkipValue">
-            <summary>
-            Must be used as a default call, while analyzing Dictionary key or the Class property
-            </summary>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonDecoder.SkipDelimiter">
-            <summary>
-            Skips :
-            </summary>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonDecoder.GetDictionary``1(System.Boolean)">
-            <summary>
-            Returns Key, Value must be retrieved extra
-            </summary>
-            <typeparam name="K">Dictionary Key type</typeparam>
-            <returns></returns>
-        </member>
-        <member name="T:DBreeze.Utils.Biser.JsonEncoder">
-            <summary>
-            Biser JSON Encoder
-            </summary>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add(System.String,System.Collections.Generic.Dictionary{System.String,System.Action})">
-            <summary>
-            To supply heterogen values inside of Dictionary
-            </summary>
-            <typeparam name="V"></typeparam>
-            <param name="propertyName"></param>
-            <param name="val"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add(System.Collections.Generic.Dictionary{System.String,System.Action})">
-            <summary>
-            To supply heterogen values inside of Dictionary
-            </summary>
-            <param name="val"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add(System.String,System.Collections.Generic.List{System.Action})">
-            <summary>
-            Supplies heterogonenous array elements
-            </summary>
-            <param name="propertyName"></param>
-            <param name="val"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add(System.Collections.Generic.List{System.Action})">
-            <summary>
-             Supplies heterogonenous array elements
-            </summary>
-            <param name="val"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add``2(System.String,System.Collections.Generic.IDictionary{``0,``1},System.Action{``1})">
-            <summary>
-            Adds Dictionary each Key will be transformed into String
-            </summary>
-            <typeparam name="K"></typeparam>
-            <typeparam name="V"></typeparam>
-            <param name="propertyName"></param>
-            <param name="val"></param>
-            <param name="f"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add``2(System.Collections.Generic.IDictionary{``0,``1},System.Action{``1})">
-            <summary>
-             Adds Dictionary each Key will be transformed into String
-            </summary>
-            <typeparam name="K"></typeparam>
-            <typeparam name="V"></typeparam>
-            <param name="val"></param>
-            <param name="f"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add(System.String,DBreeze.Utils.Biser.IJsonEncoder)">
-            <summary>
-            Adds class implementing IJsonEncoder
-            </summary>
-            <param name="propertyName"></param>
-            <param name="val"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add``1(System.String,System.Collections.Generic.IEnumerable{``0},System.Action{``0})">
-            <summary>
-            Supply array and transformation function, one for each array element
-            </summary>
-            <typeparam name="T"></typeparam>
-            <param name="propertyName"></param>
-            <param name="val"></param>
-            <param name="f"></param>
-            <returns></returns>
-        </member>
-        <member name="M:DBreeze.Utils.Biser.JsonEncoder.Add``1(System.Collections.Generic.IEnumerable{``0},System.Action{``0})">
-            <summary>
-             Supply array and transformation function, one for each array element
-            </summary>
-            <typeparam name="T"></typeparam>
-            <param name="val"></param>
-            <param name="f"></param>
-            <returns></returns>
-        </member>
-        <member name="T:DBreeze.Utils.Biser.JsonSettings">
-            <summary>
-            JsonSettings
-            </summary>
-        </member>
-        <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.Default">
-            <summary>
-            Default /Date(...)/
-            </summary>
-        </member>
-        <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.ISO">
-            <summary>
-            ISO Format: "2018-06-05T17:44:15.4430000Z" or "2018-06-05T17:44:15.4430000+02:00"
-            </summary>
-        </member>
-        <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.EpochTime">
-            <summary>
-            Unix Epoch Milliseconds. Fastest for both operations
-            </summary>
-        </member>
-        <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.Javascript">
-            <summary>
-            Each local time must be converted into UTC and then represented as ISO
-            </summary>
         </member>
         <member name="T:DBreeze.Utils.FastRandom">
              <summary>
@@ -7782,26 +7641,10 @@
             Null or BitWidth=0 means full precision (backward compatible).
             </summary>
         </member>
-        <member name="M:DBreeze.HNSW.SmallWorld`2.Composer.ExternalIdExists(System.Int64)">
-            <summary>
-            Checks if an external ID already exists in the index.
-            Key format: 4.ToIndex(externalId) -> Value: bucketId (4 bytes) + nodeId (4 bytes)
-            </summary>
-            <param name="externalId">The external ID to check</param>
-            <returns>True if the external ID exists, false otherwise</returns>
-        </member>
         <member name="M:DBreeze.HNSW.SmallWorld`2.Composer.RemoveItems(System.Collections.Generic.List{System.Int64})">
             <summary>
             Marks items as deleted (soft delete) by their external IDs.
             Acquires a write lock and delegates to RemoveItemsInternal for the actual deletion.
-            </summary>
-            <param name="externalIds"></param>
-        </member>
-        <member name="M:DBreeze.HNSW.SmallWorld`2.Composer.RemoveItemsInternal(System.Collections.Generic.List{System.Int64})">
-            <summary>
-            Internal version of RemoveItems - marks items as deleted without acquiring lock.
-            Assumes the caller already holds the write lock.
-            Used by AddItems to soft-delete duplicate externalIds.
             </summary>
             <param name="externalIds"></param>
         </member>
@@ -8247,7 +8090,7 @@
             Set by Composer during initialization.
             </summary>
         </member>
-        <member name="M:DBreeze.HNSW.SmallWorld`2.SmallWorldStorageF.TryDequantizeF(System.Int64)">
+        <member name="M:DBreeze.HNSW.SmallWorld`2.SmallWorldStorageF.TryDequantizeF(System.Int64,DBreeze.HNSW.eTurboQuantMode)">
             <summary>
             Tries to dequantize a float[] vector from quantized storage.
             Tries key prefix 6 (MSE) or 7 (InnerProduct) based on TurboQuant mode.
@@ -8282,24 +8125,24 @@
             Unpacks 1-bit flags back into an array of -1/+1 sbytes.
             </summary>
         </member>
-        <member name="M:DBreeze.HNSW.SmallWorld`2.CompressQuantizedMseBitPackF(System.Single[],DBreeze.HNSW.TurboQuantParams)">
+        <member name="M:DBreeze.HNSW.SmallWorld`2.CompressQuantizedMseBitPackF(System.Single[],DBreeze.HNSW.TurboQuantMath.GraphSettings)">
             <summary>
             Compresses a float[] vector into MSE quantized and bit-packed byte format.
             Format: [dim:2 bytes LE][bitWidth:1 byte][norm:4 bytes float LE][packedIndices]
             </summary>
         </member>
-        <member name="M:DBreeze.HNSW.SmallWorld`2.DecompressQuantizedMseBitPackF(System.Byte[],DBreeze.HNSW.TurboQuantParams)">
+        <member name="M:DBreeze.HNSW.SmallWorld`2.DecompressQuantizedMseBitPackF(System.Byte[],DBreeze.HNSW.TurboQuantMath.GraphSettings)">
             <summary>
             Decompresses bit-packed MSE quantized data back to float[].
             </summary>
         </member>
-        <member name="M:DBreeze.HNSW.SmallWorld`2.CompressQuantizedProdBitPackF(System.Single[],DBreeze.HNSW.TurboQuantParams)">
+        <member name="M:DBreeze.HNSW.SmallWorld`2.CompressQuantizedProdBitPackF(System.Single[],DBreeze.HNSW.TurboQuantMath.GraphSettings)">
             <summary>
             Compresses a float[] vector into InnerProduct bit-packed byte format.
             Format: [dim:2 LE][bitWidth:1][norm:4 LE][residualNorm:4 LE][packedMseIndices][packedQjlSigns]
             </summary>
         </member>
-        <member name="M:DBreeze.HNSW.SmallWorld`2.DecompressQuantizedProdBitPackF(System.Byte[],DBreeze.HNSW.TurboQuantParams)">
+        <member name="M:DBreeze.HNSW.SmallWorld`2.DecompressQuantizedProdBitPackF(System.Byte[],DBreeze.HNSW.TurboQuantMath.GraphSettings)">
             <summary>
             Decompresses InnerProduct bit-packed data back to float[].
             </summary>
@@ -8423,7 +8266,9 @@
             <summary>
             Number of bits per coordinate. 
             0 = disabled (full precision, backward compatible).
-            1..8 = enabled. Recommended: 2-4 for good quality, 4 for near-lossless.
+            For local float arrays on .NET 8, MSE accepts 1 through 8 and InnerProduct
+            accepts 1 through 9. InnerProduct widths 1 and 2 both store one centroid
+            bit and one projection sign per coordinate. The header keeps the requested width.
             </summary>
         </member>
         <member name="F:DBreeze.HNSW.TurboQuantParams.Mode">
@@ -8435,7 +8280,8 @@
         <member name="F:DBreeze.HNSW.TurboQuantParams.RandomSeed">
             <summary>
             Seed for deterministic generation of rotation matrix Π and QJL matrix S.
-            Combined with table name hash to produce unique per-table matrices.
+            Keep this value stable when reopening a quantized table on .NET 8.
+            The stored vector does not contain its seed.
             Default = 42.
             </summary>
         </member>
@@ -8447,121 +8293,6 @@
         <member name="M:DBreeze.HNSW.TurboQuantParams.Clone">
             <summary>
             Creates a clone of these parameters.
-            </summary>
-        </member>
-        <member name="M:DBreeze.HNSW.VectorTran.InitForTableD``1(System.String,DBreeze.Transactions.Transaction.VectorTableParameters{System.Double[]})">
-            <summary>
-            
-            </summary>
-            <typeparam name="TVector"></typeparam>
-            <param name="tableName"></param>
-            <param name="vectorTableParameters"></param>
-        </member>
-        <member name="P:DBreeze.DBreezeConfiguration.Backup">
-            <summary>
-            Incremental backup plan. If is not instantiated, incremental backup will be switch off
-            </summary>
-        </member>
-        <member name="P:DBreeze.DBreezeConfiguration.DBreezeDataFolderName">
-            <summary>
-            Folder where will reside DBreeze database files
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.eStorage.RemoteInstance">
-            <summary>
-            In case if database files are located on a remote host
-            </summary>
-        </member>
-        <member name="P:DBreeze.DBreezeConfiguration.Storage">
-            <summary>
-            DISK, MEMORY or Remote Instance. DEFAULT IS DISK,
-            DBreezeDataFolderName must be supplied.
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.AlternativeTablesLocations">
-            <summary>
-            Pattern based way to specify storage and location for tables.
-            <para>Key of this dictionary must contain table pattern e.g. Article$/Items# or Car456 or Items*</para>
-            <para>Value, if is String.Empty, means that table will be located in memory.</para>
-            <para>Value, if not empty, means physical storage folder path, where table should reside.</para>
-            <para>If table doesn't intersect any pattern then default DB configuration will be overriden for the storage.</para>
-            <para>If table intersects more the one pattern then first found will be applied.</para>
-            <para>Help for patterns:</para>
-            <para>$ * #</para>
-            <para>"U" symbol in the following examples means intersection</para>
-            <para>* - 1 or more of any symbol kind (every symbol after * will be cutted): Items* U Items123/Pictures</para>
-            <para># - symbols (except slash) followed by slash and minimum another symbol: Items#/Picture U Items123/Picture</para>
-            <para>$ - 1 or more symbols except slash (every symbol after $ will be cutted): Items$ U Items123;  Items$ !U Items123/Pictures </para>
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.RICommunicator">
-            <summary>
-            In case if we want to use storage layer RemoteInstance (RISR), this must be supplied.
-            Answers for sending data to Remote Acceptor and returning answer back
-            </summary>
-        </member>
-        <member name="T:DBreeze.DBreezeConfiguration.TextSearchConfiguration">
-            <summary>
-            Configuration concerning TextSearch subsystem
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfiguration.QuantityOfWordsInBlock">
-            <summary>
-            Search Index setting. Less value - bigger index on the disc, and faster search.
-            More RAM is used
-            <para>Mobile recommendations year 2015: 100</para>
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfiguration.MinimalBlockReservInBytes">
-            <summary>
-            Search Index setting. Reservation block growth size
-            <para>Mobile recommendations year 2015: 1000</para>
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfiguration.MaximalWordSize">
-            <summary>
-            Maximal word size separated by the space. Default is 50 symbols
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfiguration.TextEncryptor">
-            <summary>
-            Default is null. Read docu TextEncryptor or TextSearchEncryptor            
-            <para>In order to use it:</para>
-            <para>First time generate keys DBreeze.TextSearch.WabiStreamCrypto.GenerateKey()</para>
-            <para>instantiate: TextEncryptor=new DBreeze.TextSearch.WabiStreamCrypto(your_AES_Key, your_AES_IV)</para>
-            <para>Set UseTextEncryptor = true</para>
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfiguration.UseTextEncryptor">
-            <summary>
-            Works together with TextEncryptor. In order to use it for new tables (or may be old but empty):
-            <para>Instantiate TextEncryptor, set UseTextEncryptor to true</para>
-            </summary>
-        </member>
-        <member name="T:DBreeze.DBreezeConfiguration.VectorlayerConfiguration">
-            <summary>
-            Configuration concerning Vector layer
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.VectorlayerConfiguration.Dense">
-            <summary>
-             Default 1000. Quantity of vectors/centroids per Graph Edge, when reached splits Edge on EdgeVectorsQuantity/Dense bringing their new centroids on the upper Edge within the Graph.
-             <para>Min 50, Max 5000.</para>
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.TextSearchConfig">
-            <summary>
-            Configuration concerning TextSearch subsystem
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.NotifyAhead_WhenWriteTablePossibleDeadlock">
-            <summary>
-            Default is true. On the early stage helps the programmers to put a modifying table into the transaction.SynchronizeTables statement.
-            </summary>
-        </member>
-        <member name="F:DBreeze.DBreezeConfiguration.VectorLayerConfig">
-            <summary>
-            Configuration 
             </summary>
         </member>
         <member name="T:DBreeze.Objects.DBreezeIndex">
@@ -8590,13 +8321,6 @@
             </summary>
             <param name="indexNumber">Must be unique for every index, will be used for searches</param>
             <param name="props">chain of data types forming byte[] index. if null is supplied existing index entry will be removed</param>
-        </member>
-        <member name="M:DBreeze.Objects.DBreezeIndex.FormIndex(System.Byte[])">
-            <summary>
-            
-            </summary>
-            <param name="primaryIdx"></param>
-            <returns></returns>
         </member>
         <member name="T:DBreeze.Objects.DBreezeObject`1">
             <summary>

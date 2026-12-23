@@ -14,6 +14,9 @@ namespace DBreeze.SchemeInternal
 {
     public static class DbUserTables
     {
+        // A replacement fallback would make an unpaired surrogate address a real U+FFFD table.
+        internal static readonly UTF8Encoding NameEncoding = new(false, true);
+
         /// <summary>
         /// Checks validity of the user table name
         /// </summary>
@@ -23,6 +26,7 @@ namespace DBreeze.SchemeInternal
             if (tableName == String.Empty)
                 throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TABLE_NAMES_TABLENAMECANTBEEMPTY);         
 
+            NameEncoding.GetByteCount(tableName.AsSpan());
             for (int i = 0; i < tableName.Length; i++)
             {
                 switch(tableName[i])
@@ -265,30 +269,15 @@ namespace DBreeze.SchemeInternal
         /// <returns></returns>
         public static bool TableNamesIntersect(List<string> list1,List<string> list2)
         {
-            var q = from a in list1
-                    select a;
+            ArgumentNullException.ThrowIfNull(list1, "source");
+            ArgumentNullException.ThrowIfNull(list2, "source");
+            if (list1.Count > list2.Count)
+                (list1, list2) = (list2, list1);
 
-            var q1 = from a in list2
-                    select a;
-
-            if (list1.Count() > list2.Count())
-            {
-                q = from a in list2
-                    select a;
-
-                q1 = from a in list1
-                    select a;
-            }
-
-            foreach (var p1 in q)
-            {
-                foreach(var p2 in q1)
-                {
-                    if (PatternsIntersect(p1, p2))
+            foreach (string first in list1)
+                foreach (string second in list2)
+                    if (PatternsIntersect(first, second))
                         return true;
-                }
-            }
-
 
             return false;
         }

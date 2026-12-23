@@ -32,8 +32,10 @@ namespace DBreeze.Objects
         /// </summary>
         public bool PrimaryIndex { get; set; }
 
+#if !DBREEZE_OBJECT_INDEX
         internal byte[] IndexFull = null;
         internal byte[] IndexNoPrefix = null;
+#endif
 
         /// <summary>
         /// 
@@ -45,7 +47,11 @@ namespace DBreeze.Objects
             AddPrimaryToTheEnd = true;
             PrimaryIndex = false;
             
+#if DBREEZE_OBJECT_INDEX
+            if (indexNumber == 0)
+#else
             if (IndexNumber == 0)
+#endif
                 throw new Exception("DBreezeIndex: zero as index number is not allowed!");
 
             //if(props.Count() == 0)
@@ -75,6 +81,31 @@ namespace DBreeze.Objects
             }
         }
 
+#if DBREEZE_OBJECT_INDEX
+        // Construct a fresh key for this operation. Components can be shared by
+        // repeated inserts and must never acquire a second primary suffix.
+        internal byte[] FormIndex(byte[] primaryKey)
+        {
+            if (bts.Count == 0) return null;
+            int suffix = primaryKey == null ? 0 : primaryKey.Length - 1;
+            long length = 1L + suffix;
+            foreach (var part in bts) length += part?.Length ?? 0;
+            if (length > ushort.MaxValue)
+                throw DBreeze.Exceptions.DBreezeException.Throw(DBreeze.Exceptions.DBreezeException.eDBreezeExceptions.KEY_IS_TOO_LONG);
+
+            var key = GC.AllocateUninitializedArray<byte>((int)length);
+            key[0] = IndexNumber;
+            int offset = 1;
+            foreach (var part in bts)
+            {
+                if (part == null) continue;
+                part.CopyTo(key.AsSpan(offset));
+                offset += part.Length;
+            }
+            if (suffix != 0) primaryKey.AsSpan(1).CopyTo(key.AsSpan(offset));
+            return key;
+        }
+#else
         /// <summary>
         /// 
         /// </summary>
@@ -92,6 +123,7 @@ namespace DBreeze.Objects
             IndexFull = new byte[] { IndexNumber }.ConcatMany(bts);
             
         }
+#endif
     }
 
 }

@@ -6,27 +6,45 @@ tags: [resources, cache, storage, concurrency]
 sources:
   - id: modern-resources
     resource: ../../../DBreeze.Net8/Engine/DBreezeResources.cs
+  - id: modern-decoder
+    resource: ../../../DBreeze.Net8/DataTypes/DataTypesConvertor.cs
   - id: shared-resources
     resource: ../../../DBreeze/Engine/DBreezeResources.cs
+  - id: resource-cursor
+    resource: ../../../DBreeze.Net8.Tests/ResourceCursorTests.cs
   - id: regression-checks
     resource: ../../../DBreeze.Storage.Contracts/ResourceContracts.cs
 ---
 # Storage and cache
 
 `DBreezeResources` owns its serialized value buffers. It copies nonempty buffers
-on insertion and before converting a value for a caller, including with a custom
-deserializer. `null`, an empty array, and a missing key have distinct storage and
+on insertion and before returning a byte array or passing bytes to a custom
+deserializer. The .NET 8 resource decoder passes the owned bytes directly to
+built-in decoders that only read them. New built-in decoders must never mutate
+or retain this input. `null`, an empty array, and a missing key have distinct storage and
 cache states. A point read can return `null` for either a stored null or a
 missing key. A persisted null can appear in prefix results.
 
 The storage write lock serializes mutations. A prefix cursor takes the read
-lock for one step. The cursor can consult and fill the cache while its captured
-version is current. The lock makes the version check and cache fill atomic
-with respect to mutations. Once the version changes, the cursor reads values
-from its trie traversal. Concurrent writes can affect the results across steps.
+lock for one step. The check, read and cache admission happen under that lock.
 A cached persisted value can serve as the equality check for
-`InsertWithVerification`, so cache admission must obey the same version rule
-as point reads. [Modern implementation][modern] · [Shared implementation][shared]
+`InsertWithVerification`.
+
+The [modern .NET 8 implementation][modern] enumerates persisted names, applying
+current memory overrides. A memory-only name without a persisted key is available
+through point and batch reads. A cache-only write leaves the trie position intact.
+After a trie version change, the next step seeks strictly past the last delivered
+key in the original direction and stops at the prefix boundary. This works even
+when that key was deleted. New keys ahead may appear, deleted ones are skipped
+and keys behind are not revisited. Each step sees current data, without a snapshot
+of the entire range. The [shared implementation][shared] retains its older rule
+of bypassing the cache after a version change.
+
+In .NET 8, point, batch and prefix reads report conversion errors as
+`DBreezeException` with the original error in `InnerException`. Existing
+DBreeze exceptions pass through unchanged. A failed conversion does not
+replace the stored bytes. See [cursor tests](../../../DBreeze.Net8.Tests/ResourceCursorTests.cs)
+and [audit 4.47](net8-audit/findings/N085-resource-cursor.md).
 
 # Batch removal
 

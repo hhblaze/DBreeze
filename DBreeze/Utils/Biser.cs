@@ -77,6 +77,13 @@ namespace DBreeze.Utils
             int shift = 0;
             ulong result = 0;
 
+#if DBREEZE_BISER_CURSOR
+            // sizeBites limits the starting shift of a group. Only 0 or 1
+            // can finish UInt64 at bit 63. Keep earlier terminators valid
+            // even when unrelated bytes follow the first number.
+            if (sizeBites >= 63 && bytes.Length >= 10 && bytes[9] > 1)
+                sizeBites = 56;
+#endif
             foreach (ulong byteValue in bytes)
             {
                 ulong tmp = byteValue & 0x7f;
@@ -204,6 +211,18 @@ namespace DBreeze.Utils
                     break;
             }
 
+#if DBREEZE_BISER_UNSIGNED
+            var reader = new BiserProtoReader(encB);
+            while (reader.HasData)
+            {
+                string key = reader.ReadKey();
+                int count = reader.ReadSize();
+                var values = new List<byte[]>(count);
+                for (int i = 0; i < count; i++)
+                    values.Add(reader.ReadBytes());
+                retD.Add(key, values);
+            }
+#else
             byte mode = 0;
             byte[] sizer = new byte[4];
             int size = 0;
@@ -314,6 +333,7 @@ namespace DBreeze.Utils
             }
 
             return;
+#endif
         }
         
         /// <summary>
@@ -397,6 +417,18 @@ namespace DBreeze.Utils
                     break;
             }
 
+#if DBREEZE_BISER_UNSIGNED
+            var reader = new BiserProtoReader(encB);
+            while (reader.HasData)
+            {
+                string key = reader.ReadKey();
+                int count = reader.ReadSize();
+                var values = new HashSet<uint>(count);
+                for (int i = 0; i < count; i++)
+                    values.Add(reader.ReadUInt32());
+                retD.Add(key, values);
+            }
+#else
             byte mode = 0;
             byte[] sizer = new byte[4];
             int size = 0;
@@ -502,6 +534,7 @@ namespace DBreeze.Utils
             }
 
             return;
+#endif
         }
 
         /// <summary>
@@ -575,6 +608,14 @@ namespace DBreeze.Utils
             }
             
 
+#if DBREEZE_BISER_UNSIGNED
+            var reader = new BiserProtoReader(encB);
+            while (reader.HasData)
+            {
+                uint key = reader.ReadUInt32();
+                retD.Add(key, reader.ReadBytes(nullWhenEmpty: true));
+            }
+#else
             byte mode = 0;
             byte[] sizer = new byte[4];
             int size = 0;
@@ -658,6 +699,7 @@ namespace DBreeze.Utils
             }
 
             return;
+#endif
         }
 
         /// <summary>
@@ -717,6 +759,14 @@ namespace DBreeze.Utils
             if (encB.Length == 0)
                 return ret;
 
+#if DBREEZE_BISER_UNSIGNED
+            var reader = new BiserProtoReader(encB);
+            while (reader.HasData)
+            {
+                reader.ReadListTag();
+                ret.Add(reader.ReadBytes());
+            }
+#else
             List<byte[]> ar = new List<byte[]>();
             int i = 0;
             int mode = 0;
@@ -775,6 +825,7 @@ namespace DBreeze.Utils
                 i++;
             }
 
+#endif
             return ret;
         }
 

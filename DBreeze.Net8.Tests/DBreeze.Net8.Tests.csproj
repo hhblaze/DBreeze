@@ -2,14 +2,17 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <DBreezeTestFramework Condition="'$(DBreezeTestFramework)' == ''">net8.0</DBreezeTestFramework>
+    <TargetFramework>$(DBreezeTestFramework)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(DBreezeAssemblyReference)' == ''">
-    <ProjectReference Include="..\DBreeze.Net8\DBreeze.Net8.csproj"
+    <ProjectReference Include="..\DBreeze.Net8\DBreeze.Net8.csproj" Condition="'$(TargetFramework)' == 'net8.0'"
+                      AdditionalProperties="DBreezeDurabilityTestHooks=true" />
+    <ProjectReference Include="..\DBreeze.Net11\DBreeze.Net11.csproj" Condition="'$(TargetFramework)' == 'net11.0'"
                       AdditionalProperties="DBreezeDurabilityTestHooks=true" />
   </ItemGroup>
 
@@ -18,6 +21,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="Published/**/*.cs" />
+    <Compile Include="..\DBreeze.Net8\Engine\DiskPlacementRecord.cs" Link="DiskPlacementRecord.cs" />
     <Compile Include="..\DBreeze.Storage.Contracts\ResourceContracts.cs" Link="ResourceContracts.cs" />
     <Compile Include="..\DBreeze.Storage.Contracts\TransactionLifetimeContracts.cs" Link="TransactionLifetimeContracts.cs" />
     <Compile Include="..\DBreeze.Net8.Benchmarks\CacheOrderProbe.cs" Link="CacheOrderProbe.cs" />

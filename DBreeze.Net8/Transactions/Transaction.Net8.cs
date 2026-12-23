@@ -28,14 +28,29 @@ namespace DBreeze.Transactions
                 if (!Enumerator.MoveNext())
                     return false;
                 Current = Enumerator.Current;
-                KeyBytes = Current.Key.ToBytes();
+                KeyBytes = MergeKey(Current);
                 if (keyLength < 0)
                     keyLength = KeyBytes.Length;
                 else if (KeyBytes.Length != keyLength)
                     throw DBreezeException.Throw(
-                        DBreezeException.eDBreezeExceptions.KEYS_IN_TABLES_HAVE_DIFFERENT_SIZE,
-                        new Exception());
+                        DBreezeException.eDBreezeExceptions.KEYS_IN_TABLES_HAVE_DIFFERENT_SIZE);
                 return true;
+            }
+
+            private static byte[] MergeKey(Row<TKey, TValue> row)
+            {
+                // Use the stored representation only if decoding and re-encoding
+                // are exact. A table may also contain keys of a different width.
+                if (typeof(TKey) == typeof(byte[]) ||
+                    ((typeof(TKey) == typeof(int) || typeof(TKey) == typeof(uint) ||
+                      typeof(TKey) == typeof(long) || typeof(TKey) == typeof(ulong) ||
+                      typeof(TKey) == typeof(short) || typeof(TKey) == typeof(ushort) ||
+                      typeof(TKey) == typeof(byte) || typeof(TKey) == typeof(sbyte) ||
+                      typeof(TKey) == typeof(DateTime) || typeof(TKey) == typeof(Guid)) &&
+                     row.StoredKey.Length == System.Runtime.CompilerServices.Unsafe.SizeOf<TKey>()))
+                    return row.StoredKey;
+
+                return row.Key.ToBytes();
             }
 
             public void Dispose() => Enumerator.Dispose();

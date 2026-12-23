@@ -51,7 +51,11 @@ namespace DBreeze.DataTypes
             _masterTrie = masterTrie;
 
             if (_exists)
+#if DBREEZE_BOUND_CONFIGURATION
+                _key = DataTypesConvertor.ConvertBackKey<TKey>(row.Key);
+#else
                 _key = DataTypesConvertor.ConvertBack<TKey>(row.Key);
+#endif
         }
 
         internal Row(LTrieRow row, LTrie masterTrie, bool useCache, TransactionReadLifetime readLifetime)
@@ -65,6 +69,15 @@ namespace DBreeze.DataTypes
             if (_readLifetime != null)
                 _readLifetime.EnsureActive();
         }
+
+#if DBREEZE_BOUND_CONFIGURATION
+        internal byte[] StoredKey => _row.Key;
+        private bool HasLoadedValue => _row.HasLoadedValue;
+        private byte[] CheckedRecordPointer => _row.CheckedRecordPointer;
+#else
+        private bool HasLoadedValue { get { return _row.ValueIsReadOut; } }
+        private byte[] CheckedRecordPointer { get { return _row.LinkToValue; } }
+#endif
 
         ///// <summary>
         ///// 
@@ -175,7 +188,7 @@ namespace DBreeze.DataTypes
             if (!_exists)
                 return null;
 
-            if (!_row.ValueIsReadOut)
+            if (!HasLoadedValue)
                 EnsureTransactionActive();
             return _row.GetPartialValue(startIndex, length, _useCache);
         }
@@ -201,7 +214,11 @@ namespace DBreeze.DataTypes
                 if (_exists)
                 {
                     EnsureTransactionActive();
+#if DBREEZE_BOUND_CONFIGURATION
+                    return _row.GetTypedLink();
+#else
                     return this._row.LinkToValue.EnlargeByteArray_BigEndian(8);
+#endif
                 }
 
                 return null;
@@ -223,7 +240,7 @@ namespace DBreeze.DataTypes
             if (_exists)
             {
                 EnsureTransactionActive();
-                if (_row.ValueIsReadOut)
+                if (HasLoadedValue)
                 {
                     if (_row.Value == null)
                         return null;
@@ -235,7 +252,7 @@ namespace DBreeze.DataTypes
 
                 long valueStartPointer = 0;
                 uint valueFullLength = 0;
-                dataBlockId = this._row.Root.Tree.Cache.ReadValuePartially(this._row.LinkToValue, startIndex, 16, this._useCache, out valueStartPointer, out valueFullLength);
+                dataBlockId = this._row.Root.Tree.Cache.ReadValuePartially(CheckedRecordPointer, startIndex, 16, this._useCache, out valueStartPointer, out valueFullLength);
                 return this._row.Root.Tree.Cache.ReadDynamicDataBlock(ref dataBlockId, this._useCache);
             }
 
@@ -256,7 +273,7 @@ namespace DBreeze.DataTypes
             if (_exists)
             {
                 EnsureTransactionActive();
-                if (_row.ValueIsReadOut)
+                if (HasLoadedValue)
                 {
                     if (_row.Value == null)
                         return default(TVal);
@@ -272,7 +289,7 @@ namespace DBreeze.DataTypes
 
                 long valueStartPointer = 0;
                 uint valueFullLength = 0;
-                dataBlockId = this._row.Root.Tree.Cache.ReadValuePartially(this._row.LinkToValue, startIndex, 16, this._useCache, out valueStartPointer, out valueFullLength);
+                dataBlockId = this._row.Root.Tree.Cache.ReadValuePartially(CheckedRecordPointer, startIndex, 16, this._useCache, out valueStartPointer, out valueFullLength);
                 //return this._row.Root.Tree.Cache.ReadDynamicDataBlock(ref dataBlockId, this._useCache);
 
                 //dataBlockId = this._row.Root.Tree.Cache.ReadDynamicDataBlock(ref dataBlockId, this._useCache);
@@ -304,7 +321,7 @@ namespace DBreeze.DataTypes
             if (_exists)
             {
                 EnsureTransactionActive();
-                if (_row.ValueIsReadOut)
+                if (HasLoadedValue)
                 {
                     if (_row.Value == null)
                         return null;
@@ -315,7 +332,7 @@ namespace DBreeze.DataTypes
                 {
                     long valueStartPointer = 0;
                     uint valueFullLength = 0;
-                    dataBlockId = this._row.Root.Tree.Cache.ReadValuePartially(this._row.LinkToValue, (uint)startIndex, 16, this._useCache, out valueStartPointer, out valueFullLength);
+                    dataBlockId = this._row.Root.Tree.Cache.ReadValuePartially(CheckedRecordPointer, (uint)startIndex, 16, this._useCache, out valueStartPointer, out valueFullLength);
                 }
             }
             else
@@ -385,7 +402,7 @@ namespace DBreeze.DataTypes
             {
                 if (_exists)
                 {
-                    if (_row.ValueIsReadOut)
+                    if (HasLoadedValue)
                     {
                         return DataTypesConvertor.ConvertBack<TValue>(_row.Value); ;
                     }

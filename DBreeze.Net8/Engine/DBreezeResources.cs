@@ -27,11 +27,10 @@ namespace DBreeze
         private readonly TrieSettings LTrieSettings;
         private readonly IStorage Storage;
         private readonly LTrie LTrie;
-        private const string TableFileName = "_DBreezeResources";
+        internal const string TableFileName = "_DBreezeResources";
         private const string UserResourcePrefix = "u";
 
         private int disposed;
-        private long _mutationVersion;
 
         // Cache keys are raw user resource names. A warmed point-read therefore does not allocate
         // the otherwise unavoidable "u" + resourceName string.
@@ -60,11 +59,11 @@ namespace DBreeze
         internal DBreezeResources(DBreezeEngine engine)
         {
             DBreezeEngine = engine;
-            LTrieSettings = new TrieSettings { InternalTable = true };
+            LTrieSettings = engine.DBreezeSchema.AuxiliarySettings(TableFileName, out var mode);
             Storage = new StorageLayer(
                 Path.Combine(engine.MainFolder, TableFileName),
                 LTrieSettings,
-                engine.Configuration);
+                engine, mode: mode);
             LTrie = new LTrie(Storage) { TableName = "DBreezeResources" };
         }
 
@@ -148,7 +147,6 @@ namespace DBreeze
                         return;
                     }
 
-                    BeginMutation();
                     _cache[resourceName] = CacheEntry.Memory(value);
                     return;
                 }
@@ -157,7 +155,6 @@ namespace DBreeze
                 if (settings.InsertWithVerification &&
                     DiskValueEqualsUnderWriteLock(resourceName, diskKey, value))
                 {
-                    BeginMutation();
                     if (settings.HoldInMemory)
                         _cache[resourceName] = CacheEntry.Persisted(value);
                     else
@@ -165,7 +162,6 @@ namespace DBreeze
                     return;
                 }
 
-                BeginMutation();
                 _cache.TryRemove(resourceName, out _);
 
                 bool originalOverwrite = LTrie.OverWriteIsAllowed;
@@ -248,7 +244,6 @@ namespace DBreeze
                 try
                 {
                     ThrowIfDisposed();
-                    BeginMutation();
 
                     if (!settings.HoldOnDisk)
                     {
@@ -355,7 +350,6 @@ namespace DBreeze
                 try
                 {
                     ThrowIfDisposed();
-                    BeginMutation();
                     try
                     {
                         foreach (ResourceItem item in items)
@@ -402,7 +396,6 @@ namespace DBreeze
                 try
                 {
                     ThrowIfDisposed();
-                    BeginMutation();
                     _cache.TryRemove(resourceName, out _);
                     byte[] diskKey = CreateDiskKey(resourceName);
                     LTrie.Remove(ref diskKey);
@@ -422,8 +415,8 @@ namespace DBreeze
             }
         }
 
-        /// <summary>Streams resources with the supplied prefix in the requested order.</summary>
-        /// <remarks>Returns independent value buffers. Advancing after disposal throws <see cref="ObjectDisposedException"/>.</remarks>
+        /// <summary>Streams persisted resource names in the requested order, applying current in-memory values.</summary>
+        /// <remarks>After a write, resumes strictly beyond the last key. Returns independent value buffers. Advancing after disposal throws <see cref="ObjectDisposedException"/>.</remarks>
         public IEnumerable<KeyValuePair<string, TValue>> SelectStartsWith<TValue>(
             string resourceNameStartsWith,
             Settings resourceSettings = null)
@@ -436,7 +429,9 @@ namespace DBreeze
 
             byte[] diskPrefix = CreateDiskKey(resourceNameStartsWith);
             IEnumerator<LTrieRow> rows = null;
-            long snapshotVersion = 0;
+            bool ascending = resourceSettings.SortingAscending;
+            bool resumed = false;
+            long version = 0;
             try
             {
                 while (true)
@@ -449,26 +444,39 @@ namespace DBreeze
                         ThrowIfDisposed();
                         if (rows == null)
                         {
-                            snapshotVersion = _mutationVersion;
-                            rows = (resourceSettings.SortingAscending
+                            version = LTrie.DtTableFixed;
+                            rows = (ascending
                                 ? LTrie.IterateForwardStartsWith(diskPrefix, true, false)
                                 : LTrie.IterateBackwardStartsWith(diskPrefix, true, false)).GetEnumerator();
+                        }
+                        else if (!LTrie.IsCurrentReadVersion(version))
+                        {
+                            // A commit can replace unread branches. Seek past the last delivered
+                            // key on the new root, even if the writer removed that key.
+                            byte[] lastKey = rows.Current.Key;
+                            rows.Dispose();
+                            version = LTrie.DtTableFixed;
+                            rows = (ascending
+                                ? LTrie.IterateForwardStartFrom(lastKey, false, true, true)
+                                : LTrie.IterateBackwardStartFrom(lastKey, false, true, true)).GetEnumerator();
+                            resumed = true;
                         }
 
                         if (!rows.MoveNext())
                             yield break;
 
                         LTrieRow row = rows.Current;
+                        if (resumed && !row.Key.AsSpan().StartsWith(diskPrefix))
+                            yield break;
                         resourceName = Encoding.UTF8.GetString(row.Key, 1, row.Key.Length - 1);
-                        bool currentVersion = _mutationVersion == snapshotVersion;
-                        if (currentVersion && _cache.TryGetValue(resourceName, out CacheEntry cached))
+                        if (_cache.TryGetValue(resourceName, out CacheEntry cached))
                         {
                             value = cached.IsMissing ? null : cached.GetValue();
                         }
                         else
                         {
-                            value = row.GetFullValue(false);
-                            if (currentVersion && resourceSettings.HoldInMemory)
+                            value = row.GetFullValue(true);
+                            if (resourceSettings.HoldInMemory)
                             {
 #if DBREEZE_DURABILITY_TEST_HOOKS
                                 DurabilityTestHooks.Hit("resources.prefix.before-cache-add");
@@ -482,7 +490,7 @@ namespace DBreeze
                         _storageLock.ExitReadLock();
                     }
 
-                    yield return new KeyValuePair<string, TValue>(resourceName, ConvertResourceValue<TValue>(value));
+                    yield return new KeyValuePair<string, TValue>(resourceName, ConvertResourceValue<TValue>(value, "in SelectStartsWith"));
                 }
             }
             finally
@@ -513,7 +521,7 @@ namespace DBreeze
                     continue;
 
                 if (_cache.TryGetValue(resourceName, out CacheEntry cached))
-                    result[resourceName] = ConvertCacheValue<TValue>(cached);
+                    result[resourceName] = ConvertCacheValue<TValue>(cached, "in Select batch");
                 else
                     misses[missCount++] = new ResourceItem(resourceName, null);
             }
@@ -535,7 +543,7 @@ namespace DBreeze
                         string resourceName = misses[i].Name;
                         if (_cache.TryGetValue(resourceName, out CacheEntry cached))
                         {
-                            result[resourceName] = ConvertCacheValue<TValue>(cached);
+                            result[resourceName] = ConvertCacheValue<TValue>(cached, "in Select batch");
                             continue;
                         }
 
@@ -548,7 +556,7 @@ namespace DBreeze
                         CacheEntry loaded = LoadCommitted(resourceName, readRoot.Root);
                         if (resourceSettings.HoldInMemory)
                             _cache.TryAdd(resourceName, loaded);
-                        result[resourceName] = ConvertCacheValue<TValue>(loaded);
+                        result[resourceName] = ConvertCacheValue<TValue>(loaded, "in Select batch");
                     }
                 }
                 finally
@@ -579,7 +587,7 @@ namespace DBreeze
             ThrowIfDisposed();
             resourceSettings ??= _defaultSetting;
             if (_cache.TryGetValue(resourceName, out CacheEntry cached))
-                return ConvertCacheValue<TValue>(cached);
+                return ConvertCacheValue<TValue>(cached, "in Select");
 
             try
             {
@@ -588,7 +596,7 @@ namespace DBreeze
                 {
                     ThrowIfDisposed();
                     if (_cache.TryGetValue(resourceName, out cached))
-                        return ConvertCacheValue<TValue>(cached);
+                        return ConvertCacheValue<TValue>(cached, "in Select");
 
                     CommittedReadRoot readRoot = RentCommittedReadRoot();
                     try
@@ -596,7 +604,7 @@ namespace DBreeze
                         CacheEntry loaded = LoadCommitted(resourceName, readRoot.Root);
                         if (resourceSettings.HoldInMemory)
                             _cache.TryAdd(resourceName, loaded);
-                        return ConvertCacheValue<TValue>(loaded);
+                        return ConvertCacheValue<TValue>(loaded, "in Select");
                     }
                     finally
                     {
@@ -670,15 +678,28 @@ namespace DBreeze
             return left._ByteArrayEquals(right);
         }
 
-        private static TValue ConvertCacheValue<TValue>(CacheEntry entry)
+        private static TValue ConvertCacheValue<TValue>(CacheEntry entry, string operation)
         {
             byte[] value = entry.IsMissing ? null : entry.GetValue();
-            return ConvertResourceValue<TValue>(value);
+            return ConvertResourceValue<TValue>(value, operation);
         }
 
-        private static TValue ConvertResourceValue<TValue>(byte[] value)
+        private static TValue ConvertResourceValue<TValue>(byte[] value, string operation)
         {
-            return value == null ? default : DataTypesConvertor.ConvertBack<TValue>(CopyResourceBytes(value));
+            if (value == null)
+                return default;
+
+            try
+            {
+                return DataTypesConvertor.ConvertBackFromResource<TValue>(value);
+            }
+            catch (Exception ex) when (ex is not DBreezeException)
+            {
+                throw DBreezeException.Throw(
+                    DBreezeException.eDBreezeExceptions.DBREEZE_RESOURCES_CONCERNING,
+                    operation,
+                    ex);
+            }
         }
 
         private static byte[] CopyResourceBytes(byte[] value)
@@ -747,11 +768,6 @@ namespace DBreeze
                 // releases warmed generation maps promptly instead of retaining stale pool entries.
                 ClearCommittedReadRoots();
             }
-        }
-
-        private void BeginMutation()
-        {
-            unchecked { _mutationVersion++; }
         }
 
         private void ThrowIfDisposed()

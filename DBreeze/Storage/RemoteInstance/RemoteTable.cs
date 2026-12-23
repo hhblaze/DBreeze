@@ -18,6 +18,11 @@ namespace DBreeze.Storage.RemoteInstance
         readonly object lock_fs = new object();
 
         FileStream _fsData = null;
+#if DBREEZE_REMOTE_RECOVERY
+        // All clients share this exclusive file under lock_fs. A failed write
+        // or a new handle forces the next read to obtain the length again.
+        long _dataReadLength = -1;
+#endif
         FileStream _fsRollback = null;
         FileStream _fsRollbackHelper = null;
 
@@ -31,12 +36,15 @@ namespace DBreeze.Storage.RemoteInstance
         /// <param name="_fileName"></param>
         /// <param name="tableId"></param>
         public RemoteTable(string _fileName, ulong tableId)
+            : this(_fileName, tableId, true) { }
+
+        internal RemoteTable(string _fileName, ulong tableId, bool createDirectory)
         {
             this._fileName = _fileName;
             this.tableId = tableId;
 
             string directory = Path.GetDirectoryName(_fileName);
-            if (!String.IsNullOrEmpty(directory))
+            if (createDirectory && !String.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
         }
 
@@ -46,10 +54,24 @@ namespace DBreeze.Storage.RemoteInstance
         /// <returns></returns>
         public byte[] OpenRemoteTable()
         {
+            return OpenRemoteTableCore(0);
+        }
+
+        internal long OpenedDataLength()
+        {
+            lock (lock_fs)
+                return _fsData.Length;
+        }
+
+        internal byte[] OpenRemoteTableCore(int requiredRootSize)
+        {
             lock (lock_fs)
             {
-                if(_fsData == null)
-                    this._fsData = new FileStream(this._fileName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, _fileStreamBufferSize, FileOptions.WriteThrough);
+                if (_fsData == null)
+                    _fsData = new FileStream(_fileName, requiredRootSize == 0 ? FileMode.OpenOrCreate : FileMode.Open,
+                        FileAccess.ReadWrite, FileShare.None, _fileStreamBufferSize, FileOptions.WriteThrough);
+                if (requiredRootSize > 0 && _fsData.Length < requiredRootSize)
+                    throw new InvalidDataException("Remote journal participant has an incomplete root.");
                 if (_fsRollback == null)
                     this._fsRollback = new FileStream(this._fileName + ".rol", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, _fileStreamBufferSize, FileOptions.WriteThrough);
                 if (_fsRollbackHelper == null)
@@ -118,6 +140,9 @@ namespace DBreeze.Storage.RemoteInstance
         {
             lock (lock_fs)
             {
+#if DBREEZE_REMOTE_RECOVERY
+                _dataReadLength = -1;
+#endif
                 _fsData.Position = position;
                 _fsData.Write(data, offset, count);
                 DurabilityTestHooks.Hit("remote.data.written");
@@ -192,7 +217,13 @@ namespace DBreeze.Storage.RemoteInstance
         {
             lock (lock_fs)
             {
-                return Read(_fsData, position, count);
+#if DBREEZE_REMOTE_RECOVERY
+                if (_dataReadLength < 0)
+                    _dataReadLength = _fsData.Length;
+                return Read(_fsData, _dataReadLength, position, count);
+#else
+                return Read(_fsData, _fsData.Length, position, count);
+#endif
             }
         }
 
@@ -205,7 +236,7 @@ namespace DBreeze.Storage.RemoteInstance
         {
             lock (lock_fs)
             {
-                return Read(_fsRollback, position, count);
+                return Read(_fsRollback, _fsRollback.Length, position, count);
             }
         }
 
@@ -218,7 +249,7 @@ namespace DBreeze.Storage.RemoteInstance
         {
             lock (lock_fs)
             {
-                return Read(_fsRollbackHelper, position, count);
+                return Read(_fsRollbackHelper, _fsRollbackHelper.Length, position, count);
             }
         }
 
@@ -269,6 +300,9 @@ namespace DBreeze.Storage.RemoteInstance
         {
             if (_fsData != null)
             {
+#if DBREEZE_REMOTE_RECOVERY
+                _dataReadLength = -1;
+#endif
                 _fsData.Dispose();
                 _fsData = null;
             }
@@ -292,9 +326,9 @@ namespace DBreeze.Storage.RemoteInstance
             return response;
         }
 
-        private byte[] Read(FileStream stream, long position, int count)
+        private byte[] Read(FileStream stream, long length, long position, int count)
         {
-            long available = position < stream.Length ? stream.Length - position : 0;
+            long available = position < length ? length - position : 0;
             int payloadLength = available < count ? (int)available : count;
             byte[] response = new byte[payloadLength + 1];
             response[0] = ProtocolVersion;

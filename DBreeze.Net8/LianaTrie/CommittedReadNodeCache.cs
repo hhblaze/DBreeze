@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -22,8 +23,10 @@ namespace DBreeze.LianaTrie
 
         internal static CommittedReadNodeTableCache Attach(LTrie tree)
         {
-            if (tree == null ||
-                tree.Storage.TrieSettings.AlternativeTableStorageType != DBreezeConfiguration.eStorage.DISK)
+            // MEMORY selected by a rule uses the same local storage and
+            // committed read epochs as MEMORY selected on the engine.
+            if (tree == null || tree.Storage.TrieSettings.AlternativeTableStorageType is not
+                (DBreezeConfiguration.eStorage.DISK or DBreezeConfiguration.eStorage.MEMORY))
                 return null;
 
             DBreezeConfiguration configuration = tree.Storage.DbreezeConfiguration;
@@ -88,7 +91,7 @@ namespace DBreeze.LianaTrie
         {
             lock (_sync)
             {
-                if (table.IsDisposed || table.TryGetExisting(key, out _))
+                if (!table.CanAdmitUnderLock(key))
                     return;
 
                 var entry = new CommittedReadNodeCacheEntry(table, key, node);
@@ -171,19 +174,21 @@ namespace DBreeze.LianaTrie
     internal sealed class CommittedReadNodeTableCache : IDisposable
     {
         private const int AdmissionSlots = 4096;
+        private const int AdmissionPageSize = 64;
         private const int HotFrontSlots = 256;
         internal const int HotFrontBytes = HotFrontSlots * 8;
 
         private readonly CommittedReadNodeCacheManager _manager;
         private readonly LTrie _tree;
-        private readonly ConcurrentDictionary<CommittedReadNodeCacheKey, CommittedReadNodeCacheEntry>
-            _entries = new ConcurrentDictionary<CommittedReadNodeCacheKey, CommittedReadNodeCacheEntry>();
+        private ConcurrentDictionary<CommittedReadNodeCacheKey, CommittedReadNodeCacheEntry> _entries;
         private CommittedReadNodeCacheEntry _orderHead;
         private CommittedReadNodeCacheEntry _orderTail;
         private int _orderCount;
-        private readonly long[] _admission = new long[AdmissionSlots];
-        private readonly CommittedReadNodeCacheEntry[] _hotFront =
-            new CommittedReadNodeCacheEntry[HotFrontSlots];
+        private readonly bool _nested;
+        private Array _admission;
+        private const int SmallTableRecords = 256;
+        private long _firstAdmissionTag;
+        private CommittedReadNodeCacheEntry[] _hotFront;
         private long _latestEpoch = Int64.MinValue;
         private long _retainedBytes;
         private int _disposed;
@@ -192,6 +197,21 @@ namespace DBreeze.LianaTrie
         {
             _manager = manager;
             _tree = tree;
+            _nested = tree?.Storage.TrieSettings.IsNestedTable == true;
+        }
+
+        // Called under the manager lock only when a second visit admits a node.
+        // Publish the front last so readers can also use the dictionary.
+        private void InitializeLookup()
+        {
+            // The manager already serializes writes. Dictionary reads are lock-free.
+            // Estimate dense 256-way levels and cap the initial capacity.
+            var root = _tree?.rn;
+            ulong count = root == null ? 0 : Volatile.Read(ref root.RecordsCount);
+            int capacity = 4 + (int)Math.Min(count >> 8, (ulong)HotFrontSlots);
+            _entries = new ConcurrentDictionary<CommittedReadNodeCacheKey, CommittedReadNodeCacheEntry>(
+                concurrencyLevel: 1, capacity: capacity);
+            Volatile.Write(ref _hotFront, new CommittedReadNodeCacheEntry[HotFrontSlots]);
         }
 
         internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
@@ -207,18 +227,22 @@ namespace DBreeze.LianaTrie
                 _manager.AdvanceEpoch(this, epoch);
 
             var key = new CommittedReadNodeCacheKey(epoch, pointer);
-            int hotSlot = key.HotHash & (HotFrontSlots - 1);
-            CommittedReadNodeCacheEntry cached = Volatile.Read(ref _hotFront[hotSlot]);
-            if ((cached == null || Volatile.Read(ref cached.Removed) != 0 ||
-                 !cached.Key.Equals(key)) &&
-                _entries.TryGetValue(key, out cached))
-                Volatile.Write(ref _hotFront[hotSlot], cached);
-
-            if (cached != null && Volatile.Read(ref cached.Removed) == 0 &&
-                cached.Key.Equals(key))
+            var front = Volatile.Read(ref _hotFront);
+            if (front != null)
             {
-                CommittedReadNodeCacheRegistry.RecordHit();
-                return cached.Node;
+                int hotSlot = key.HotHash & (HotFrontSlots - 1);
+                CommittedReadNodeCacheEntry cached = Volatile.Read(ref front[hotSlot]);
+                if ((cached == null || Volatile.Read(ref cached.Removed) != 0 ||
+                     !cached.Key.Equals(key)) &&
+                    _entries.TryGetValue(key, out cached))
+                    Volatile.Write(ref front[hotSlot], cached);
+
+                if (cached != null && Volatile.Read(ref cached.Removed) == 0 &&
+                    cached.Key.Equals(key))
+                {
+                    CommittedReadNodeCacheRegistry.RecordHit();
+                    return cached.Node;
+                }
             }
 
             CommittedReadNodeCacheRegistry.RecordMiss();
@@ -227,20 +251,77 @@ namespace DBreeze.LianaTrie
             // A fixed-size lock-free doorkeeper implements second-hit admission without retaining
             // a dictionary entry for one-pass traversals.
             long tag = key.AdmissionTag;
-            int slot = (int)((ulong)tag & (AdmissionSlots - 1));
-            long previous = Interlocked.Exchange(ref _admission[slot], tag);
-            if (previous == tag && epoch >= Volatile.Read(ref _latestEpoch))
+            if (ExchangeAdmissionTag(tag) == tag && epoch >= Volatile.Read(ref _latestEpoch))
                 _manager.Admit(this, key, loaded);
 
             return loaded;
         }
 
-        internal bool TryGetExisting(CommittedReadNodeCacheKey key,
-            out CommittedReadNodeCacheEntry entry) => _entries.TryGetValue(key, out entry);
+        private long ExchangeAdmissionTag(long tag)
+        {
+            int slot = (int)((ulong)tag & (AdmissionSlots - 1));
+
+            // The first nonzero tag also identifies its slot in this epoch.
+            // Keep it inline so a one-node table needs no pages across commits.
+            long first = Volatile.Read(ref _firstAdmissionTag);
+            while (first == 0 || (first & (AdmissionSlots - 1)) == slot)
+            {
+                long observed = Interlocked.CompareExchange(ref _firstAdmissionTag, tag, first);
+                if (observed == first)
+                    return first;
+                first = observed;
+            }
+
+            Array storage = Volatile.Read(ref _admission) ?? AllocateAdmission();
+            if (storage is long[] tags)
+                return Interlocked.Exchange(ref tags[slot], tag);
+
+            var pages = (long[][])storage;
+            var entries = LazyInitializer.EnsureInitialized(ref pages[slot / AdmissionPageSize],
+                static () => new long[AdmissionPageSize]);
+            return Interlocked.Exchange(ref entries[slot % AdmissionPageSize], tag);
+        }
+
+        private Array AllocateAdmission()
+        {
+            // The writer's count is only a sizing hint. Competing readers must all
+            // use the winning layout for the lifetime of this cache, even after growth.
+            var root = _tree?.rn;
+            Array storage = _nested || (root != null && Volatile.Read(ref root.RecordsCount) <= SmallTableRecords)
+                ? new long[AdmissionSlots / AdmissionPageSize][]
+                : new long[AdmissionSlots];
+            return Interlocked.CompareExchange(ref _admission, storage, null) ?? storage;
+        }
+
+        private void ClearAdmission()
+        {
+            Interlocked.Exchange(ref _firstAdmissionTag, 0);
+            Array storage = Volatile.Read(ref _admission);
+            if (storage == null)
+                return;
+            if (storage is long[] tags)
+            {
+                Array.Clear(tags);
+                return;
+            }
+
+            var pages = (long[][])storage;
+            foreach (long[] page in pages)
+                if (page != null)
+                    Array.Clear(page);
+        }
+
+        // A newer epoch may have retired this node while the reader waited for the lock.
+        internal bool CanAdmitUnderLock(CommittedReadNodeCacheKey key) =>
+            !IsDisposed && key.Epoch >= _latestEpoch && (_entries == null || !_entries.ContainsKey(key));
 
         internal bool TryAdd(CommittedReadNodeCacheEntry entry)
         {
-            if (IsDisposed || !_entries.TryAdd(entry.Key, entry))
+            if (IsDisposed)
+                return false;
+            if (_hotFront == null)
+                InitializeLookup();
+            if (!_entries.TryAdd(entry.Key, entry))
                 return false;
             _retainedBytes += entry.Weight;
             Volatile.Write(ref _hotFront[entry.Key.HotHash & (HotFrontSlots - 1)], entry);
@@ -308,7 +389,7 @@ namespace DBreeze.LianaTrie
             _latestEpoch = epoch;
             while (_orderCount != 0)
                 EvictOldest();
-            Array.Clear(_admission, 0, _admission.Length);
+            ClearAdmission();
         }
 
         internal void DisposeUnderLock()
@@ -317,9 +398,10 @@ namespace DBreeze.LianaTrie
                 return;
             while (_orderCount != 0)
                 EvictOldest();
-            _entries.Clear();
-            Array.Clear(_hotFront, 0, _hotFront.Length);
-            Array.Clear(_admission, 0, _admission.Length);
+            _entries?.Clear();
+            if (_hotFront != null)
+                Array.Clear(_hotFront);
+            ClearAdmission();
             _manager.ReleaseTableFront();
         }
 
@@ -372,10 +454,10 @@ namespace DBreeze.LianaTrie
             Table = table;
             Key = key;
             Node = node;
-            // x64: immutable node object (24), entry including both FIFO link pairs (88),
+            // x64: immutable node object (40), entry including both FIFO link pairs (88),
             // and ConcurrentDictionary node (56). The link array is in node.RetainedBytes.
             // Fixed table arrays and dictionary bucket capacity are outside this entry estimate.
-            Weight = node.RetainedBytes + 168;
+            Weight = node.RetainedBytes + 184;
         }
 
         internal CommittedReadNodeTableCache Table { get; }
@@ -395,8 +477,14 @@ namespace DBreeze.LianaTrie
         private const ulong ValueLinkMask = 1UL << 63;
         private readonly ulong[] _links;
 
-        private CommittedReadNode(ulong[] links)
+        internal readonly ulong Pointer;
+
+        private readonly int _first;
+
+        private CommittedReadNode(ulong pointer, int first, ulong[] links)
         {
+            _first = first;
+            Pointer = pointer;
             _links = links;
         }
 
@@ -408,32 +496,43 @@ namespace DBreeze.LianaTrie
             byte[] pointerBytes = PointerToBytes(pointer, pointerLength);
             int maximumLength = 2 + pointerLength + (256 * (pointerLength + 2));
             byte[] compact = tree.Cache.GenerationNodeRead(true, pointerBytes, maximumLength);
-            var links = new ulong[257];
             if (compact == null || compact.Length == 0)
-                return new CommittedReadNode(links);
+                return new CommittedReadNode(pointer, 0, Array.Empty<ulong>());
             if (compact.Length < pointerLength ||
                 (compact.Length - pointerLength) % (pointerLength + 2) != 0)
                 throw new InvalidDataException("Malformed committed LTrie generation node.");
 
             ulong valuePointer = ReadPointer(compact, 0, pointerLength);
-            if (valuePointer != 0)
-                links[256] = valuePointer | ValueLinkMask;
-
+            // Only keep the occupied interval of child labels. The terminal
+            // value uses label 256, one past all byte labels.
             int step = pointerLength + 2;
+            int first = 256;
+            int last = valuePointer == 0 ? -1 : 256;
+            for (int offset = pointerLength; offset < compact.Length; offset += step)
+            {
+                first = Math.Min(first, compact[offset]);
+                last = Math.Max(last, compact[offset]);
+            }
+
+            var links = last < first ? Array.Empty<ulong>() : new ulong[last - first + 1];
+            if (valuePointer != 0)
+                links[256 - first] = valuePointer | ValueLinkMask;
+
             for (int offset = pointerLength; offset < compact.Length; offset += step)
             {
                 ulong childPointer = ReadPointer(compact, offset + 2, pointerLength);
                 if (childPointer == 0)
                     continue;
-                links[compact[offset]] = childPointer |
+                links[compact[offset] - first] = childPointer |
                     (compact[offset + 1] == 1 ? ValueLinkMask : 0UL);
             }
-            return new CommittedReadNode(links);
+            return new CommittedReadNode(pointer, first, links);
         }
 
         internal bool TryGet(int kid, out ulong pointer, out bool linkToNode)
         {
-            ulong encoded = _links[kid];
+            int index = kid - _first;
+            ulong encoded = (uint)index < (uint)_links.Length ? _links[index] : 0;
             pointer = encoded & ~ValueLinkMask;
             linkToNode = (encoded & ValueLinkMask) == 0;
             return pointer != 0;
@@ -441,6 +540,9 @@ namespace DBreeze.LianaTrie
 
         internal static ulong ReadPointer(byte[] bytes, int offset, int length)
         {
+            if (length == 5)
+                return ((ulong)bytes[offset] << 32) |
+                    BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(offset + 1, 4));
             ulong value = 0;
             for (int index = 0; index < length; index++)
                 value = (value << 8) | bytes[offset + index];
@@ -450,6 +552,13 @@ namespace DBreeze.LianaTrie
         internal static byte[] PointerToBytes(ulong pointer, int length)
         {
             byte[] bytes = GC.AllocateUninitializedArray<byte>(length);
+            if (length == 5)
+            {
+                bytes[0] = (byte)(pointer >> 32);
+                BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(1), (uint)pointer);
+                return bytes;
+            }
+
             for (int index = length - 1; index >= 0; index--)
             {
                 bytes[index] = (byte)pointer;

@@ -23,14 +23,21 @@ namespace DBreeze.Storage.RemoteInstance
 
         IRemoteInstanceCommunicator Com = null;
         byte ProtocolVersion = 1;
-        bool _isOpen = false;
+        // v1 uses the same server id for all openers of a file. After a lost
+        // reply, retrying Open or Close could change another owner's count.
+        enum TableState : byte { Closed, Open, Uncertain }
+        TableState _state;
 
         public RemoteInstanceCommander(IRemoteInstanceCommunicator communicator)
         {
+            ValidateCommunicator(communicator);
+            this.Com = communicator;
+        }
+
+        internal static void ValidateCommunicator(IRemoteInstanceCommunicator communicator)
+        {
             if (communicator == null)
                 throw new Exception("DBreeze.Storage.RemoteInstance.RemoteInstanceCommander supplied IRemoteInstanceCommunicator is null");
-
-            this.Com = communicator;
         }
 
         #region "Submission protocol"
@@ -70,32 +77,50 @@ namespace DBreeze.Storage.RemoteInstance
         /// <param name="fileName"></param>
         public void OpenRemoteTable(string tableName)
         {
+            OpenRemoteTableCore(tableName, 1);
+        }
+
+        internal static byte[] NameCommand(byte command, string name)
+        {
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(name);
+            byte[] protocol = new byte[6 + bytes.Length];
+            protocol[0] = 1;
+            protocol[1] = command;
+            Buffer.BlockCopy(BitConverter.GetBytes(bytes.Length), 0, protocol, 2, 4);
+            Buffer.BlockCopy(bytes, 0, protocol, 6, bytes.Length);
+            return protocol;
+        }
+
+        internal void OpenRemoteTableCore(string tableName, byte command)
+        {
             if (tableName == null)
                 throw new ArgumentNullException("tableName");
-            if (_isOpen)
+            if (_state == TableState.Uncertain)
+                throw new InvalidOperationException("The previous remote table operation was not confirmed.");
+            if (_state == TableState.Open)
             {
                 if (String.Equals(this.tableName, tableName, StringComparison.Ordinal))
                     return;
                 throw new InvalidOperationException("A remote table is already open by this commander.");
             }
 
-            this.tableName = tableName;
-            byte[] btTblName = System.Text.Encoding.UTF8.GetBytes(tableName);
-            byte[] protocol = new byte[6 + btTblName.Length];
-            protocol[0] = ProtocolVersion;
-            protocol[1] = 1;
-            Buffer.BlockCopy(BitConverter.GetBytes(btTblName.Length), 0, protocol, 2, 4);
-            Buffer.BlockCopy(btTblName, 0, protocol, 6, btTblName.Length);
+            byte[] protocol = NameCommand(command, tableName);
 
+            _state = TableState.Uncertain;
             byte[] ret = SendExact(protocol, "OpenRemoteTable", 33);
+            // Publish the open table only after all three lengths have been accepted.
+            long dataLength = ValidateFileLength(BitConverter.ToInt64(ret, 9));
+            long rollbackLength = ValidateFileLength(BitConverter.ToInt64(ret, 17));
+            long helperLength = ValidateFileLength(BitConverter.ToInt64(ret, 25));
+            this.tableName = tableName;
             RemoteTableId = BitConverter.ToUInt64(ret, 1);
-            _DataFileLength = BitConverter.ToInt64(ret, 9);
-            _RollbackFileLength = BitConverter.ToInt64(ret, 17);
-            _RollbackHelperFileLength = BitConverter.ToInt64(ret, 25);
+            _DataFileLength = dataLength;
+            _RollbackFileLength = rollbackLength;
+            _RollbackHelperFileLength = helperLength;
             _DataFilePosition = 0;
             _RollbackFilePosition = 0;
             _RollbackHelperFilePosition = 0;
-            _isOpen = true;
+            _state = TableState.Open;
 
         }
 
@@ -104,11 +129,13 @@ namespace DBreeze.Storage.RemoteInstance
         /// </summary>
         public void CloseRemoteTable()
         {
-            if (!_isOpen)
+            if (_state != TableState.Open)
                 return;
 
-            SendExact(CreateTableCommand(2), "CloseRemoteTable", 1);
-            _isOpen = false;
+            byte[] command = CreateTableCommand(2);
+            _state = TableState.Uncertain;
+            SendExact(command, "CloseRemoteTable", 1);
+            _state = TableState.Closed;
         }
 
         /// <summary>
@@ -116,11 +143,15 @@ namespace DBreeze.Storage.RemoteInstance
         /// </summary>
         public void DeleteRemoteTable()
         {
-            if (!_isOpen)
+            if (_state == TableState.Uncertain)
+                throw new InvalidOperationException("The previous remote table operation was not confirmed.");
+            if (_state == TableState.Closed)
                 return;
 
-            SendExact(CreateTableCommand(3), "DeleteRemoteTable", 1);
-            _isOpen = false;
+            byte[] command = CreateTableCommand(3);
+            _state = TableState.Uncertain;
+            SendExact(command, "DeleteRemoteTable", 1);
+            _state = TableState.Closed;
             _DataFileLength = 0;
             _RollbackFileLength = 0;
             _RollbackHelperFileLength = 0;
@@ -200,7 +231,7 @@ namespace DBreeze.Storage.RemoteInstance
         public void DataFileWrite(byte[] array, int offset, int count, bool withFlush)
         {
             byte[] ret = Write(4, _DataFilePosition, array, offset, count, withFlush, "DataFileWrite");
-            _DataFileLength = BitConverter.ToInt64(ret, 1);
+            _DataFileLength = ValidateFileLength(BitConverter.ToInt64(ret, 1));
             _DataFilePosition += count;
         }
 
@@ -214,7 +245,7 @@ namespace DBreeze.Storage.RemoteInstance
         public void RollbackFileWrite(byte[] array, int offset, int count, bool withFlush)
         {
             byte[] ret = Write(5, _RollbackFilePosition, array, offset, count, withFlush, "RollbackFileWrite");
-            _RollbackFileLength = BitConverter.ToInt64(ret, 1);
+            _RollbackFileLength = ValidateFileLength(BitConverter.ToInt64(ret, 1));
             _RollbackFilePosition += count;
         }
 
@@ -228,7 +259,7 @@ namespace DBreeze.Storage.RemoteInstance
         public void RollbackHelperFileWrite(byte[] array, int offset, int count, bool withFlush)
         {
             byte[] ret = Write(6, _RollbackHelperFilePosition, array, offset, count, withFlush, "RollbackHelperFileWrite");
-            _RollbackHelperFileLength = BitConverter.ToInt64(ret, 1);
+            _RollbackHelperFileLength = ValidateFileLength(BitConverter.ToInt64(ret, 1));
             _RollbackHelperFilePosition += count;
         }
 
@@ -361,7 +392,12 @@ namespace DBreeze.Storage.RemoteInstance
             if (read > count)
                 throw new InvalidOperationException(operation + ": remote response is larger than requested.");
             if (read != 0)
+            {
+#if DBREEZE_REMOTE_RECOVERY
+                ValidateReadPosition(position, read);
+#endif
                 Buffer.BlockCopy(response, 1, array, offset, read);
+            }
             return read;
         }
 
@@ -383,6 +419,23 @@ namespace DBreeze.Storage.RemoteInstance
             return response;
         }
 
+#if DBREEZE_REMOTE_RECOVERY
+        private static void ValidateReadPosition(long position, int length)
+        {
+            if (position > Int64.MaxValue - length)
+                throw new InvalidDataException("A remote read would advance past the maximum file position.");
+        }
+#endif
+
+        private static long ValidateFileLength(long length)
+        {
+#if DBREEZE_REMOTE_RECOVERY
+            if (length < 0)
+                throw new InvalidDataException("A remote file length cannot be negative.");
+#endif
+            return length;
+        }
+
         private static void ValidateBuffer(byte[] array, int offset, int count)
         {
             if (array == null)
@@ -393,7 +446,7 @@ namespace DBreeze.Storage.RemoteInstance
 
         private void EnsureOpen()
         {
-            if (!_isOpen)
+            if (_state != TableState.Open)
                 throw new InvalidOperationException("The remote table is not open.");
         }
 

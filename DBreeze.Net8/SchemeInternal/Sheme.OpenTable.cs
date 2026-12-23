@@ -81,10 +81,12 @@ namespace DBreeze.SchemeInternal
         }
 
         
-        public void Dispose()
+        public void Dispose() => DisposeCore(reportRemoteFailure: false);
+
+        internal void DisposeCore(bool reportRemoteFailure)
         {
             if (Interlocked.Exchange(ref disposed, 1) == 0)
-                Trie?.Dispose();
+                Trie?.DisposeCore(reportRemoteFailure);
         }
     }
 }

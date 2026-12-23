@@ -18,6 +18,8 @@ namespace Deployer
 
         static void Main(string[] args)
         {
+            // The caller must not pack an old nuspec or old binaries after an early return.
+            Environment.ExitCode = 1;
             MyPath = AssemblyDirectory + "\\";      //will be DBreeze\Deployment\bin\
             DirectoryInfo di = null;
 
@@ -67,6 +69,8 @@ namespace Deployer
                 exitCode = Utils.ChangeProjectVersion(args[0], Utils.eFileToChangeType.Project, MyPath + @"..\..\DBreeze.Net5\DBreeze.Net5.csproj");
                 if (exitCode != 0) { Console.ReadKey(); return; }
                 exitCode = Utils.ChangeProjectVersion(args[0], Utils.eFileToChangeType.Project, MyPath + @"..\..\DBreeze.Net8\DBreeze.Net8.csproj");
+                if (exitCode != 0) { Console.ReadKey(); return; }
+                exitCode = Utils.ChangeProjectVersion(args[0], Utils.eFileToChangeType.Project, MyPath + @"..\..\DBreeze.Net11\DBreeze.Net11.csproj");
                 if (exitCode != 0) { Console.ReadKey(); return; }
                 exitCode = Utils.ChangeProjectVersion(args[0], Utils.eFileToChangeType.Project, MyPath + @"..\..\DBreeze.NetCoreApp\DBreeze.NetCoreApp.csproj");
                 if (exitCode != 0) { Console.ReadKey(); return; }
@@ -135,7 +139,11 @@ namespace Deployer
                 ////.NET
                 exitCode = Utils.Compile(msbldpathV2, targetFramework, @"DBreeze.Net5\DBreeze.Net5.csproj", "net6.0", "TRACE;RELEASE;" + "NETCOREAPP1_0;NET40;NETCOREAPP2_0;NET50;NET6FUNC;NET6_0", @"DBreeze.Net5\bin\Release\net6.0", "NET6_0");
                 if (exitCode != 0) { Console.ReadKey(); return; }
-                exitCode = Utils.Compile(msbldpathV2, targetFramework, @"DBreeze.Net8\DBreeze.Net8.csproj", "net8.0", "TRACE;RELEASE;" + "NETCOREAPP1_0;NET40;NETCOREAPP2_0;NET50;NET6FUNC;NET6_0", @"DBreeze.Net8\bin\Release\net8.0", "NET8_0");
+                // Keep compatibility symbols identical. The SDK supplies the actual target framework symbols.
+                const string modernSymbols = "TRACE;RELEASE;NETCOREAPP1_0;NET40;NETCOREAPP2_0;NET50;NET6FUNC;NET6_0";
+                exitCode = Utils.Compile(msbldpathV2, targetFramework, @"DBreeze.Net8\DBreeze.Net8.csproj", "net8.0", modernSymbols, @"DBreeze.Net8\bin\Release\net8.0", "NET8_0");
+                if (exitCode != 0) { Console.ReadKey(); return; }
+                exitCode = Utils.Compile("dotnet.exe", targetFramework, @"DBreeze.Net11\DBreeze.Net11.csproj", "net11.0", modernSymbols, @"DBreeze.Net11\bin\Release\net11.0", "NET11_0");
                 if (exitCode != 0) { Console.ReadKey(); return; } 
 
                 ////.NET STANDARD
@@ -182,7 +190,18 @@ namespace Deployer
                     break;
                 }
 
-                //Initial zip files must be copied manually, because we must give them name in the end, like _NET472
+                // Net11 ships without a pre-existing, versioned ZIP in source control.
+                if (d.Name == "NET11_0" && d.GetFiles("DBreeze_*.zip").Length == 0)
+                {
+                    string name = "DBreeze_" + productVersion.Replace(".", "_") + "_NET11_0.zip";
+                    using (var archive = ZipFile.Open(Path.Combine(d.FullName, name), ZipArchiveMode.Create))
+                    {
+                        archive.CreateEntryFromFile(Path.Combine(d.FullName, "DBreeze.dll"), "DBreeze.dll");
+                        archive.CreateEntryFromFile(Path.Combine(d.FullName, "DBreeze.XML"), "DBreeze.XML");
+                    }
+                    ultimate_archive.CreateEntryFromFile(Path.Combine(d.FullName, name), name, CompressionLevel.Optimal);
+                    continue;
+                }
                 foreach (var f in d.GetFiles("DBreeze_*.zip"))
                 {
                     using (ZipArchive archive = ZipFile.Open(f.FullName, ZipArchiveMode.Update))
@@ -372,7 +391,7 @@ namespace Deployer
 
 
             Utils.ConsolePrint("Zipping Done...", ConsoleColor.Green);
-            Console.ReadLine();
+            Environment.ExitCode = 0;
         }
 
         static void CreateLibEntry(ZipArchive archive, string folderInArchive, string pathOrigin)        

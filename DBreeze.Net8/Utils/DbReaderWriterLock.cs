@@ -19,8 +19,7 @@ namespace DBreeze.Utils
     /// </summary>
     public class DbReaderWriterLock : IDisposable
     {
-        ReaderWriterLockSlim rwls = new ReaderWriterLockSlim();
-        private int disposed = 0;
+        private readonly ReaderWriterLockSlim rwls = new ReaderWriterLockSlim();
 
         public DbReaderWriterLock()
         {
@@ -58,7 +57,9 @@ namespace DBreeze.Utils
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref disposed, 1) == 0)
+            // Serialize close attempts only. ReaderWriterLockSlim remembers a
+            // successful close and allows another attempt after a failed one.
+            lock (rwls)
                 rwls.Dispose();
         }
     }

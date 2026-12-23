@@ -37,8 +37,11 @@
  * ***** END LICENSE BLOCK ***** */
 
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Linq;
 using System.Text;
 using DBreeze.Utils;
@@ -56,10 +59,9 @@ namespace DBreeze.Utils.Hash
         /// <returns></returns>
         public static byte[] MixedMurMurHash3_128(byte[] data)
         {
-            return ((((ulong)MurmurHash3(data, 42)) << 32) | ((ulong)MurmurHash3(data, 37))).To_8_bytes_array_BigEndian()
-                .Concat(
-                ((((ulong)MurmurHash3(data, 26)) << 32) | ((ulong)MurmurHash3(data, 7))).To_8_bytes_array_BigEndian()
-                );
+            var state = new Mixed128();
+            state.Append(data.AsSpan(0, data.Length));
+            return state.Finish();
         }
 
         /// <summary>
@@ -240,117 +242,79 @@ namespace DBreeze.Utils.Hash
         /// <returns></returns>
         public static byte[] MixedMurMurHash3_128_Stream(Stream stream)
         {
-            const uint c1 = 3432918353u;
-            const uint c2 = 461845907u;
-
-            uint h1 = 42u;
-            uint h2 = 37u;
-            uint h3 = 26u;
-            uint h4 = 7u;
-
-            long totalLength = 0;
-
-            byte[] buffer = new byte[1024 * 1024];
-            byte[] tail = new byte[4];
-            int tailLength = 0;
-
-            int bytesRead;
-
-            while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)
+            var state = new Mixed128();
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
+            try
             {
-                totalLength += bytesRead;
-                int offset = 0;
-
-                if (tailLength > 0)
-                {
-                    while (tailLength < 4 && offset < bytesRead)
-                        tail[tailLength++] = buffer[offset++];
-
-                    if (tailLength == 4)
-                    {
-                        ProcessBlockAll(tail, 0, ref h1, ref h2, ref h3, ref h4, c1, c2);
-                        tailLength = 0;
-                    }
-                }
-
-                while (offset + 4 <= bytesRead)
-                {
-                    ProcessBlockAll(buffer, offset, ref h1, ref h2, ref h3, ref h4, c1, c2);
-                    offset += 4;
-                }
-
-                while (offset < bytesRead)
-                    tail[tailLength++] = buffer[offset++];
+                int count;
+                while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    state.Append(buffer.AsSpan(0, count));
             }
-
-            if (tailLength > 0)
+            finally
             {
-                uint k1 = 0;
-
-                switch (tailLength)
-                {
-                    case 3: k1 ^= (uint)(tail[2] << 16); goto case 2;
-                    case 2: k1 ^= (uint)(tail[1] << 8); goto case 1;
-                    case 1:
-                        k1 ^= tail[0];
-                        k1 *= c1;
-                        k1 = Rotl32(k1, 15);
-                        k1 *= c2;
-
-                        h1 ^= k1;
-                        h2 ^= k1;
-                        h3 ^= k1;
-                        h4 ^= k1;
-                        break;
-                }
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
             }
-
-            h1 ^= (uint)totalLength;
-            h2 ^= (uint)totalLength;
-            h3 ^= (uint)totalLength;
-            h4 ^= (uint)totalLength;
-
-            h1 = Fmix(h1);
-            h2 = Fmix(h2);
-            h3 = Fmix(h3);
-            h4 = Fmix(h4);
-
-            ulong part1 = ((ulong)h1 << 32) | h2;
-            ulong part2 = ((ulong)h3 << 32) | h4;
-
-            return part1.ToBytes(part2);
-
+            return state.Finish();
         }
 
-        private static void ProcessBlockAll(
-            byte[] data,
-            int offset,
-            ref uint h1,
-            ref uint h2,
-            ref uint h3,
-            ref uint h4,
-            uint c1,
-            uint c2)
+        // Both overloads use the same four seeds and the same big-endian output.
+        // Partial reads may split a little-endian input word at any byte.
+        private struct Mixed128
         {
-            uint k1 =
-                (uint)(data[offset]
-                | (data[offset + 1] << 8)
-                | (data[offset + 2] << 16)
-                | (data[offset + 3] << 24));
+            private uint h1 = 42, h2 = 37, h3 = 26, h4 = 7;
+            private uint length, tail;
 
-            k1 *= c1;
-            k1 = Rotl32(k1, 15);
-            k1 *= c2;
+            public Mixed128() { }
 
-            h1 ^= k1;
-            h2 ^= k1;
-            h3 ^= k1;
-            h4 ^= k1;
+            // Long streams process many blocks before tiered compilation promotes this loop.
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+            internal void Append(ReadOnlySpan<byte> data)
+            {
+                int partial = (int)(length & 3);
+                length = unchecked(length + (uint)data.Length);
+                if (partial != 0)
+                {
+                    while (partial < 4 && !data.IsEmpty)
+                    {
+                        tail |= (uint)data[0] << (8 * partial++);
+                        data = data.Slice(1);
+                    }
+                    if (partial < 4) return;
+                    Block(tail);
+                    tail = 0;
+                }
 
-            h1 = Rotl32(h1, 13); h1 = h1 * 5 + 3864292196u;
-            h2 = Rotl32(h2, 13); h2 = h2 * 5 + 3864292196u;
-            h3 = Rotl32(h3, 13); h3 = h3 * 5 + 3864292196u;
-            h4 = Rotl32(h4, 13); h4 = h4 * 5 + 3864292196u;
+                while (data.Length >= 4)
+                {
+                    Block(BinaryPrimitives.ReadUInt32LittleEndian(data));
+                    data = data.Slice(4);
+                }
+                for (int i = 0; i < data.Length; i++)
+                    tail |= (uint)data[i] << (8 * i);
+            }
+
+            private static uint MixWord(uint word) => Rotl32(word * 0xcc9e2d51u, 15) * 0x1b873593u;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private void Block(uint word)
+            {
+                uint k = MixWord(word);
+                h1 = Rotl32(h1 ^ k, 13) * 5 + 0xe6546b64u;
+                h2 = Rotl32(h2 ^ k, 13) * 5 + 0xe6546b64u;
+                h3 = Rotl32(h3 ^ k, 13) * 5 + 0xe6546b64u;
+                h4 = Rotl32(h4 ^ k, 13) * 5 + 0xe6546b64u;
+            }
+
+            internal byte[] Finish()
+            {
+                uint last = MixWord(tail) ^ length;
+                var result = new byte[16];
+                BinaryPrimitives.WriteUInt32BigEndian(result, Fmix(h1 ^ last));
+                BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(4), Fmix(h2 ^ last));
+                BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(8), Fmix(h3 ^ last));
+                BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(12), Fmix(h4 ^ last));
+                return result;
+            }
         }
 
         private static uint Rotl32(uint x, int r)

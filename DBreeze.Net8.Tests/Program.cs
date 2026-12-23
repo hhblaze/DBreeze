@@ -10,6 +10,322 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--backup-actions"))
+        {
+            BackupActionTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS BackupActionTests");
+            return 0;
+        }
+        if (args.Contains("--table-creation"))
+        {
+            OccupiedNumberTests.Run(DatabaseTestRoot);
+            TableCreationTests.LocalCreation(DatabaseTestRoot);
+            TableCreationTests.RemoteCreation(DatabaseTestRoot);
+            Console.WriteLine("PASS TableCreationTests");
+            return 0;
+        }
+        if (args.Contains("--active-table"))
+        {
+            ActiveTableTests.ProtectDestination(DatabaseTestRoot);
+            ActiveTableTests.ProtectSource(DatabaseTestRoot);
+            ActiveTableTests.ReleaseAbortedTransaction(DatabaseTestRoot);
+            Console.WriteLine("PASS ActiveTableTests");
+            return 0;
+        }
+        if (args.Contains("--placement-child"))
+        {
+            TablePlacementTests.RunChild();
+            return 0;
+        }
+        if (args.Contains("--remote-commit"))
+        {
+            RemoteCommitTests.RecoverCommitDecision(DatabaseTestRoot);
+            Console.WriteLine("PASS RemoteCommitTests");
+            return 0;
+        }
+        if (args.Contains("--journal-ownership"))
+        {
+            JournalOwnershipTests.FinishOnce();
+            JournalOwnershipTests.ShareRemoteJournal(DatabaseTestRoot);
+            Console.WriteLine("PASS JournalOwnershipTests");
+            return 0;
+        }
+        if (args.Contains("--biser-cursor"))
+        {
+            BiserCursorTests.Run();
+            Console.WriteLine("PASS BiserCursorTests");
+            return 0;
+        }
+        if (args.Contains("--speed-statistic"))
+        {
+            SpeedStatisticTests.Run();
+            Console.WriteLine("PASS SpeedStatisticTests");
+            return 0;
+        }
+        if (args.Contains("--buffer-allocation"))
+        {
+            BufferAllocationTests.Run();
+            Console.WriteLine("PASS BufferAllocationTests");
+            return 0;
+        }
+        if (args.Contains("--exception-factory"))
+        {
+            ExceptionFactoryTests.Run();
+            Console.WriteLine("PASS ExceptionFactoryTests");
+            return 0;
+        }
+        if (args.Contains("--deep-copy-graph"))
+        {
+            DeepCopyGraphTests.Run();
+            Console.WriteLine("PASS DeepCopyGraphTests");
+            return 0;
+        }
+        if (args.Contains("--utility-bounds"))
+        {
+            UtilityBoundsTests.Run();
+            Console.WriteLine("PASS UtilityBoundsTests");
+            return 0;
+        }
+        if (args.Contains("--biser-unsigned"))
+        {
+            BiserUnsignedTests.Run();
+            Console.WriteLine("PASS BiserUnsignedTests");
+            return 0;
+        }
+        if (args.Contains("--data-tree"))
+        {
+            DataAsTreeTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS DataAsTreeTests");
+            return 0;
+        }
+        if (args.Contains("--converter-lifetime"))
+        {
+            ConverterLifetimeTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS ConverterLifetimeTests");
+            return 0;
+        }
+        if (args.Contains("--numeric-keys"))
+        {
+            NumericKeyTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS NumericKeyTests");
+            return 0;
+        }
+        if (args.Contains("--neighbors"))
+        {
+            NeighborTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS NeighborTests");
+            return 0;
+        }
+        if (args.Contains("--finite-vectors"))
+        {
+            FiniteVectorTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS FiniteVectorTests");
+            return 0;
+        }
+        if (args.Contains("--turbo-cache"))
+        {
+            TurboCacheTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS TurboCacheTests");
+            return 0;
+        }
+        if (args.Contains("--partial-range"))
+        {
+            PartialRangeTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS PartialRangeTests");
+            return 0;
+        }
+        if (args.Contains("--byte-order"))
+        {
+            ByteOrderTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS ByteOrderTests");
+            return 0;
+        }
+        if (args.Contains("--numeric-limits"))
+        {
+            NumericLimitTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS NumericLimitTests");
+            return 0;
+        }
+        if (args.Contains("--nullable-enum"))
+        {
+            NullableEnumTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS NullableEnumTests");
+            return 0;
+        }
+        if (args.Contains("--multikey-load"))
+        {
+            MultiKeyLoadTests.Run();
+            Console.WriteLine("PASS MultiKeyLoadTests");
+            return 0;
+        }
+        if (args.Contains("--multikey-copy"))
+        {
+            MultiKeyCopyTests.Run();
+            Console.WriteLine("PASS MultiKeyCopyTests");
+            return 0;
+        }
+        if (args.Contains("--table-number"))
+        {
+            TableNumberTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS TableNumberTests");
+            return 0;
+        }
+        if (args.Contains("--approved-placement"))
+        {
+            PlacementApprovalTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS PlacementApprovalTests");
+            AlternativeDiskTableReopens();
+            Console.WriteLine($"PASS {nameof(AlternativeDiskTableReopens)}");
+            return 0;
+        }
+        if (args.Contains("--wabi-frame"))
+        {
+            WabiFrameTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS WabiFrameTests");
+            return 0;
+        }
+        if (args.Contains("--wabi-range"))
+        {
+            WabiRangeTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS WabiRangeTests");
+            return 0;
+        }
+        if (args.Contains("--wabi-suffix"))
+        {
+            WabiSuffixTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS WabiSuffixTests");
+            return 0;
+        }
+        if (args.Contains("--vector-count"))
+        {
+            VectorCountTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS VectorCountTests");
+            return 0;
+        }
+        if (args.Contains("--vector-source"))
+        {
+            VectorSourceTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS VectorSourceTests");
+            return 0;
+        }
+        if (args.Contains("--vector-ids"))
+        {
+            VectorIdTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS VectorIdTests");
+            return 0;
+        }
+        if (args.Contains("--vector-settings"))
+        {
+            VectorSettingsTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS VectorSettingsTests");
+            return 0;
+        }
+        if (args.Contains("--vector-remove"))
+        {
+            VectorRemoveTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS VectorRemoveTests");
+            return 0;
+        }
+        if (args.Contains("--wabi-queue"))
+        {
+            WabiQueueTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS WabiQueueTests");
+            return 0;
+        }
+        if (args.Contains("--journal-stores"))
+        {
+            JournalStoreTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS JournalStoreTests");
+            return 0;
+        }
+        if (args.Contains("--vector-cycles"))
+        {
+            VectorCycleTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS VectorCycleTests");
+            return 0;
+        }
+        if (args.Contains("--wabi-cycles"))
+        {
+            WabiCycleTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS WabiCycleTests");
+            return 0;
+        }
+        if (args.Contains("--object-index"))
+        {
+            ObjectIndexTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS ObjectIndexTests");
+            return 0;
+        }
+        if (args.Contains("--biser-json"))
+        {
+            BiserJsonTests.Run();
+            Console.WriteLine("PASS BiserJsonTests");
+            return 0;
+        }
+        if (args.Contains("--stream-end"))
+        {
+            StreamEndTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS StreamEndTests");
+            return 0;
+        }
+        if (args.Contains("--brotli-file"))
+        {
+            BrotliFileTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS BrotliFileTests");
+            return 0;
+        }
+        if (args.Contains("--biser-dates"))
+        {
+            BiserDateTests.Run();
+            Console.WriteLine("PASS BiserDateTests");
+            return 0;
+        }
+        if (args.Contains("--dbxml-members"))
+        {
+            DbXmlMemberTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS DbXmlMemberTests");
+            return 0;
+        }
+        if (args.Contains("--dbxml"))
+        {
+            DbXmlTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS DbXmlTests");
+            return 0;
+        }
+        if (args.Contains("--resource-cursor"))
+        {
+            ResourceCursorTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS ResourceCursorTests");
+            return 0;
+        }
+        if (args.Contains("--storage-file-name"))
+        {
+            StorageFileNameTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS StorageFileNameTests");
+            return 0;
+        }
+        if (args.Contains("--remote-read-bounds"))
+        {
+            RemoteReadBoundsTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS RemoteReadBoundsTests");
+            return 0;
+        }
+        if (args.Contains("--remote-close"))
+        {
+            RemoteCloseTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS RemoteCloseTests");
+            RemoteBindingTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS RemoteBindingTests");
+            return 0;
+        }
+        if (args.Contains("--table-placement"))
+        {
+            TablePlacementTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS TablePlacementTests");
+            ConfigurationLifetimeTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS ConfigurationLifetimeTests");
+            return 0;
+        }
         if (args.Contains("--lazy-read-commit"))
         {
             try { LazyReadCommitTests.RunAll(); return 0; }
@@ -18,6 +334,22 @@ internal static class Program
         if (args.Contains("--resources"))
         {
             RunResourceContracts();
+            return 0;
+        }
+        if (args.Contains("--transaction-owners"))
+        {
+            TransactionOwnerTests.OwnerAndSessions();
+            Console.WriteLine("PASS OwnerAndSessions");
+            TransactionOwnerTests.SorterOwnership();
+            Console.WriteLine("PASS SorterOwnership");
+            TransactionOwnerTests.CommitParticipants(DatabaseTestRoot);
+            Console.WriteLine("PASS CommitParticipants");
+            TransactionOwnerTests.StaleTransaction(DatabaseTestRoot);
+            Console.WriteLine("PASS StaleTransaction");
+            TransactionOwnerTests.FailedSession();
+            Console.WriteLine("PASS FailedSession");
+            TransactionOwnerTests.SessionArguments();
+            Console.WriteLine("PASS SessionArguments");
             return 0;
         }
         if (args.Contains("--transaction-lifetime"))
@@ -30,6 +362,28 @@ internal static class Program
             TransactionLifetimeContracts.RunPerformance();
             return 0;
         }
+        if (args.Contains("--memory-insert"))
+        {
+            MemoryInsertTests.CrossPageWrites();
+            MemoryInsertTests.RecordLayout();
+            MemoryInsertTests.SplitAndReuse();
+            Console.WriteLine("PASS MemoryInsertTests");
+            return 0;
+        }
+        if (args.Contains("--memory-rollback-ranges"))
+        {
+            StorageRegressionTests.MemoryRollbackRanges();
+            Console.WriteLine("PASS MemoryRollbackRanges");
+            StorageRegressionTests.RandomMemoryUpdatesKeepCommittedRows();
+            Console.WriteLine("PASS RandomMemoryUpdatesKeepCommittedRows");
+            return 0;
+        }
+        if (args.Contains("--disk-flush-ranges"))
+        {
+            StorageRegressionTests.DiskFlushCountsPendingRanges();
+            Console.WriteLine("PASS DiskFlushCountsPendingRanges");
+            return 0;
+        }
         if (args.Contains("--read-cache-intrusive"))
         {
             CommittedReadCacheLifetimeTests.IntrusiveRemovalPreservesBothOrders();
@@ -38,6 +392,10 @@ internal static class Program
         }
         if (args.Any(static arg => String.Equals(arg, "--read-cache-lifetime", StringComparison.OrdinalIgnoreCase)))
         {
+            CommittedReadCacheLifetimeTests.PrimaryCacheAllocatesOnDemand();
+            Console.WriteLine("PASS PrimaryCacheAllocatesOnDemand");
+            CommittedReadCacheLifetimeTests.NestedReadCacheAllocatesOnDemand();
+            Console.WriteLine("PASS NestedReadCacheAllocatesOnDemand");
             CommittedReadCacheLifetimeTests.EpochChurnReleasesNodes();
             Console.WriteLine("PASS EpochChurnReleasesNodes");
             CommittedReadCacheLifetimeTests.GlobalAndTableEvictionsUnlinkEntries();
@@ -72,8 +430,24 @@ internal static class Program
             return 0;
         }
 
+        if (args.Any(static arg => String.Equals(arg, "--restore-table", StringComparison.OrdinalIgnoreCase)))
+        {
+            RestoreTableTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(RestoreTableTests)}");
+            return 0;
+        }
+
+        if (args.Any(static arg => String.Equals(arg, "--write-validation", StringComparison.OrdinalIgnoreCase)))
+        {
+            WriteValidationTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(WriteValidationTests)}");
+            return 0;
+        }
+
         if (args.Any(static arg => String.Equals(arg, "--lianatrie-nested-dispose", StringComparison.OrdinalIgnoreCase)))
         {
+            NestedReopenTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(NestedReopenTests)}");
             LianaTrieRegressionTests.EarlyDisposedNestedTablesFollowMasterTransaction();
             Console.WriteLine($"PASS {nameof(LianaTrieRegressionTests.EarlyDisposedNestedTablesFollowMasterTransaction)}");
             LianaTrieRegressionTests.RemoveAllWithFileRecreationKeepsTableReusable();
@@ -98,10 +472,119 @@ internal static class Program
             return 0;
         }
 
+        if (args.Contains("--direct-reads"))
+        {
+            ReadVisibilityTests.DirectReadContracts(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(ReadVisibilityTests.DirectReadContracts)}");
+            ReadVisibilityTests.DirectTruncatedValue(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(ReadVisibilityTests.DirectTruncatedValue)}");
+            return 0;
+        }
+        if (args.Contains("--read-visibility-scope"))
+        {
+            ReadVisibilityTests.WriterPointReads(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(ReadVisibilityTests.WriterPointReads)}");
+            ReadVisibilityTests.LiveNestedReads(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(ReadVisibilityTests.LiveNestedReads)}");
+            ReadVisibilityTests.RollbackRestoresLateNestedAddress(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(ReadVisibilityTests.RollbackRestoresLateNestedAddress)}");
+            ReadVisibilityTests.RollbackRestoresNestedAddress(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(ReadVisibilityTests.RollbackRestoresNestedAddress)}");
+            ReadVisibilityTests.FreshSelectAfterRecreation(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(ReadVisibilityTests.FreshSelectAfterRecreation)}");
+            return 0;
+        }
+
+        if (args.Contains("--itr-commit-order"))
+        {
+            TransactionalCommitOrderTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(TransactionalCommitOrderTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--write-buffer-ownership"))
+        {
+            WriteBufferOwnershipTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(WriteBufferOwnershipTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--storage-phase"))
+        {
+            StoragePhaseTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(StoragePhaseTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--partial-overwrite"))
+        {
+            PartialOverwriteTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(PartialOverwriteTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--dynamic-empty-block"))
+        {
+            DynamicEmptyBlockTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(DynamicEmptyBlockTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--row-link-reassign"))
+        {
+            RowLinkReassignmentTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(RowLinkReassignmentTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--dynamic-block-address"))
+        {
+            DynamicBlockAddressTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(DynamicBlockAddressTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--lock-dispose"))
+        {
+            ReaderWriterLockDisposeTests.Run();
+            Console.WriteLine($"PASS {nameof(ReaderWriterLockDisposeTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--empty-key-traversal"))
+        {
+            EmptyKeyTraversalTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(EmptyKeyTraversalTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--nested-write-key"))
+        {
+            NestedWriteKeyTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(NestedWriteKeyTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--nested-slot-index"))
+        {
+            NestedSlotIndexTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(NestedSlotIndexTests)}");
+            return 0;
+        }
+
+        if (args.Contains("--nested-pointer-width"))
+        {
+            NestedPointerWidthTests.Run(DatabaseTestRoot);
+            Console.WriteLine($"PASS {nameof(NestedPointerWidthTests)}");
+            return 0;
+        }
+
         if (args.Any(static arg => String.Equals(arg, "--point-read-fast-path", StringComparison.OrdinalIgnoreCase)))
         {
             LianaTrieRegressionTests.DiskPointReadFastPathPreservesBoundariesAndEagerRows();
             Console.WriteLine($"PASS {nameof(LianaTrieRegressionTests.DiskPointReadFastPathPreservesBoundariesAndEagerRows)}");
+            LianaTrieRegressionTests.DiskLazyPointReadBoundsShortKeyProbes();
+            Console.WriteLine($"PASS {nameof(LianaTrieRegressionTests.DiskLazyPointReadBoundsShortKeyProbes)}");
             return 0;
         }
 
@@ -148,6 +631,10 @@ internal static class Program
             Console.WriteLine($"PASS {nameof(JournalPayloadAndCrashRecoveryRemainCompatible)}");
             MalformedTransactionJournalPayloadFailsClosed();
             Console.WriteLine($"PASS {nameof(MalformedTransactionJournalPayloadFailsClosed)}");
+            JournalRecoveryTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS JournalRecoveryTests");
+            RemoteParticipantTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS RemoteParticipantTests");
             return 0;
         }
 
@@ -172,6 +659,11 @@ internal static class Program
             // the legacy process-global in-memory journal has been created and disposed.
             (nameof(JournalPayloadAndCrashRecoveryRemainCompatible), JournalPayloadAndCrashRecoveryRemainCompatible),
             (nameof(MalformedTransactionJournalPayloadFailsClosed), MalformedTransactionJournalPayloadFailsClosed),
+            (nameof(JournalRecoveryTests), () => JournalRecoveryTests.Run(DatabaseTestRoot)),
+            (nameof(RemoteParticipantTests), () => RemoteParticipantTests.Run(DatabaseTestRoot)),
+            (nameof(RemoteCommitTests.RecoverCommitDecision), () => RemoteCommitTests.RecoverCommitDecision(DatabaseTestRoot)),
+            (nameof(JournalOwnershipTests.FinishOnce), JournalOwnershipTests.FinishOnce),
+            (nameof(JournalOwnershipTests.ShareRemoteJournal), () => JournalOwnershipTests.ShareRemoteJournal(DatabaseTestRoot)),
             (nameof(VectorRegressionTests.GetAllEnumeratesOnlyExternalIndex), VectorRegressionTests.GetAllEnumeratesOnlyExternalIndex),
             (nameof(VectorRegressionTests.GetAllSupportsExternalAndQuantizedStorage), VectorRegressionTests.GetAllSupportsExternalAndQuantizedStorage),
             (nameof(VectorRegressionTests.GetAllFailsClosedAndReleasesEnumerationLock), VectorRegressionTests.GetAllFailsClosedAndReleasesEnumerationLock),
@@ -179,8 +671,16 @@ internal static class Program
             (nameof(EngineLifecycleIsSafe), EngineLifecycleIsSafe),
             (nameof(RemoteInitializationFailureIsTerminal), RemoteInitializationFailureIsTerminal),
             (nameof(StorageRegressionTests.StorageViewsCommitRollbackAndAutoFlush), StorageRegressionTests.StorageViewsCommitRollbackAndAutoFlush),
+            (nameof(StorageRegressionTests.DiskFlushCountsPendingRanges), StorageRegressionTests.DiskFlushCountsPendingRanges),
+            (nameof(MemoryInsertTests.CrossPageWrites), MemoryInsertTests.CrossPageWrites),
+            (nameof(MemoryInsertTests.RecordLayout), MemoryInsertTests.RecordLayout),
+            (nameof(MemoryInsertTests.SplitAndReuse), MemoryInsertTests.SplitAndReuse),
+            (nameof(StorageRegressionTests.MemoryRollbackRanges), StorageRegressionTests.MemoryRollbackRanges),
+            (nameof(StorageRegressionTests.RandomMemoryUpdatesKeepCommittedRows), StorageRegressionTests.RandomMemoryUpdatesKeepCommittedRows),
             (nameof(StorageRegressionTests.CommittedReadCachesTrackStorageLifecycle), StorageRegressionTests.CommittedReadCachesTrackStorageLifecycle),
             (nameof(StorageRegressionTests.CommittedReadCacheAdmissionIsLazy), StorageRegressionTests.CommittedReadCacheAdmissionIsLazy),
+            (nameof(CommittedReadCacheLifetimeTests.PrimaryCacheAllocatesOnDemand), CommittedReadCacheLifetimeTests.PrimaryCacheAllocatesOnDemand),
+            (nameof(CommittedReadCacheLifetimeTests.NestedReadCacheAllocatesOnDemand), CommittedReadCacheLifetimeTests.NestedReadCacheAllocatesOnDemand),
             (nameof(CommittedReadCacheLifetimeTests.EpochChurnReleasesNodes), CommittedReadCacheLifetimeTests.EpochChurnReleasesNodes),
             (nameof(CommittedReadCacheLifetimeTests.GlobalAndTableEvictionsUnlinkEntries), CommittedReadCacheLifetimeTests.GlobalAndTableEvictionsUnlinkEntries),
             (nameof(CommittedReadCacheLifetimeTests.EngineDisposeReleasesNodes), CommittedReadCacheLifetimeTests.EngineDisposeReleasesNodes),
@@ -224,6 +724,10 @@ internal static class Program
             (nameof(SchemeRenameReplacesDiskDestination), SchemeRenameReplacesDiskDestination),
             (nameof(SchemeRenameRejectsStorageRouteChanges), SchemeRenameRejectsStorageRouteChanges),
             (nameof(SchemeRenameWaitsForActiveTable), SchemeRenameWaitsForActiveTable),
+            (nameof(ActiveTableTests.ProtectDestination), () => ActiveTableTests.ProtectDestination(DatabaseTestRoot)),
+            (nameof(ActiveTableTests.ProtectSource), () => ActiveTableTests.ProtectSource(DatabaseTestRoot)),
+            (nameof(ActiveTableTests.ReleaseAbortedTransaction), () => ActiveTableTests.ReleaseAbortedTransaction(DatabaseTestRoot)),
+            (nameof(ActiveTableTests.ReadDuringMaintenance), () => ActiveTableTests.ReadDuringMaintenance(DatabaseTestRoot)),
             (nameof(SchemeIdleDiskTableCacheIsBoundedAndSafe), SchemeIdleDiskTableCacheIsBoundedAndSafe),
             (nameof(SchemeIdleCacheRaceTests.LimitEvictionWaitsForPhysicalClose), SchemeIdleCacheRaceTests.LimitEvictionWaitsForPhysicalClose),
             (nameof(SchemeIdleCacheRaceTests.TimerEvictionWaitsForPhysicalClose), SchemeIdleCacheRaceTests.TimerEvictionWaitsForPhysicalClose),
@@ -231,12 +735,86 @@ internal static class Program
             (nameof(SchemeIdleCacheRaceTests.DeleteRenameAndEngineDisposeWaitForPhysicalClose), SchemeIdleCacheRaceTests.DeleteRenameAndEngineDisposeWaitForPhysicalClose),
             (nameof(SchemeIdleCacheRaceTests.CloseFailureFailsClosedAndPreservesCause), SchemeIdleCacheRaceTests.CloseFailureFailsClosedAndPreservesCause),
             (nameof(RemoveAllResetsEmptyKeyState), RemoveAllResetsEmptyKeyState),
+            (nameof(TablePlacementTests), () => TablePlacementTests.Run(DatabaseTestRoot)),
+            (nameof(ConfigurationLifetimeTests), () => ConfigurationLifetimeTests.Run(DatabaseTestRoot)),
+            (nameof(BackupActionTests), () => BackupActionTests.Run(DatabaseTestRoot)),
+            (nameof(OccupiedNumberTests), () => OccupiedNumberTests.Run(DatabaseTestRoot)),
+            (nameof(TableCreationTests.LocalCreation), () => TableCreationTests.LocalCreation(DatabaseTestRoot)),
+            (nameof(TableCreationTests.RemoteCreation), () => TableCreationTests.RemoteCreation(DatabaseTestRoot)),
+            (nameof(RemoteCloseTests), () => RemoteCloseTests.Run(DatabaseTestRoot)),
+            (nameof(RemoteBindingTests), () => RemoteBindingTests.Run(DatabaseTestRoot)),
+            (nameof(RemoteReadBoundsTests), () => RemoteReadBoundsTests.Run(DatabaseTestRoot)),
+            (nameof(StorageFileNameTests), () => StorageFileNameTests.Run(DatabaseTestRoot)),
+            (nameof(ResourceCursorTests), () => ResourceCursorTests.Run(DatabaseTestRoot)),
+            (nameof(DbXmlTests), () => DbXmlTests.Run(DatabaseTestRoot)),
+            (nameof(DbXmlMemberTests), () => DbXmlMemberTests.Run(DatabaseTestRoot)),
+            (nameof(BiserDateTests), BiserDateTests.Run),
+            (nameof(BrotliFileTests), () => BrotliFileTests.Run(DatabaseTestRoot)),
+            (nameof(StreamEndTests), () => StreamEndTests.Run(DatabaseTestRoot)),
+            (nameof(BiserJsonTests), BiserJsonTests.Run),
+            (nameof(ObjectIndexTests), () => ObjectIndexTests.Run(DatabaseTestRoot)),
+            (nameof(WabiCycleTests), () => WabiCycleTests.Run(DatabaseTestRoot)),
+            (nameof(VectorCycleTests), () => VectorCycleTests.Run(DatabaseTestRoot)),
+            (nameof(VectorRemoveTests), () => VectorRemoveTests.Run(DatabaseTestRoot)),
+            (nameof(BiserCursorTests), BiserCursorTests.Run),
+            (nameof(SpeedStatisticTests), SpeedStatisticTests.Run),
+            (nameof(BufferAllocationTests), BufferAllocationTests.Run),
+            (nameof(ExceptionFactoryTests), ExceptionFactoryTests.Run),
+            (nameof(DeepCopyGraphTests), DeepCopyGraphTests.Run),
+            (nameof(UtilityBoundsTests), UtilityBoundsTests.Run),
+            (nameof(BiserUnsignedTests), BiserUnsignedTests.Run),
+            (nameof(DataAsTreeTests), () => DataAsTreeTests.Run(DatabaseTestRoot)),
+            (nameof(ConverterLifetimeTests), () => ConverterLifetimeTests.Run(DatabaseTestRoot)),
+            (nameof(NumericKeyTests), () => NumericKeyTests.Run(DatabaseTestRoot)),
+            (nameof(NeighborTests), () => NeighborTests.Run(DatabaseTestRoot)),
+            (nameof(FiniteVectorTests), () => FiniteVectorTests.Run(DatabaseTestRoot)),
+            (nameof(TurboCacheTests), () => TurboCacheTests.Run(DatabaseTestRoot)),
+            (nameof(PartialRangeTests), () => PartialRangeTests.Run(DatabaseTestRoot)),
+            (nameof(ByteOrderTests), () => ByteOrderTests.Run(DatabaseTestRoot)),
+            (nameof(NumericLimitTests), () => NumericLimitTests.Run(DatabaseTestRoot)),
+            (nameof(NullableEnumTests), () => NullableEnumTests.Run(DatabaseTestRoot)),
+            (nameof(MultiKeyLoadTests), MultiKeyLoadTests.Run),
+            (nameof(MultiKeyCopyTests), MultiKeyCopyTests.Run),
+            (nameof(PlacementApprovalTests), () => PlacementApprovalTests.Run(DatabaseTestRoot)),
+            (nameof(TableNumberTests), () => TableNumberTests.Run(DatabaseTestRoot)),
+            (nameof(WabiFrameTests), () => WabiFrameTests.Run(DatabaseTestRoot)),
+            (nameof(WabiRangeTests), () => WabiRangeTests.Run(DatabaseTestRoot)),
+            (nameof(WabiSuffixTests), () => WabiSuffixTests.Run(DatabaseTestRoot)),
+            (nameof(VectorCountTests), () => VectorCountTests.Run(DatabaseTestRoot)),
+            (nameof(VectorSourceTests), () => VectorSourceTests.Run(DatabaseTestRoot)),
+            (nameof(VectorIdTests), () => VectorIdTests.Run(DatabaseTestRoot)),
+            (nameof(VectorSettingsTests), () => VectorSettingsTests.Run(DatabaseTestRoot)),
+            (nameof(JournalStoreTests), () => JournalStoreTests.Run(DatabaseTestRoot)),
+            (nameof(WabiQueueTests), () => WabiQueueTests.Run(DatabaseTestRoot)),
             (nameof(LianaTrieRegressionTests.RemoveAllWithFileRecreationKeepsTableReusable), LianaTrieRegressionTests.RemoveAllWithFileRecreationKeepsTableReusable),
+            (nameof(ReadVisibilityTests.FreshSelectAfterRecreation), () => ReadVisibilityTests.FreshSelectAfterRecreation(DatabaseTestRoot)),
+            (nameof(ReadVisibilityTests.WriterPointReads), () => ReadVisibilityTests.WriterPointReads(DatabaseTestRoot)),
+            (nameof(ReadVisibilityTests.LiveNestedReads), () => ReadVisibilityTests.LiveNestedReads(DatabaseTestRoot)),
+            (nameof(ReadVisibilityTests.DirectReadContracts), () => ReadVisibilityTests.DirectReadContracts(DatabaseTestRoot)),
+            (nameof(ReadVisibilityTests.DirectTruncatedValue), () => ReadVisibilityTests.DirectTruncatedValue(DatabaseTestRoot)),
+            (nameof(ReadVisibilityTests.RollbackRestoresLateNestedAddress), () => ReadVisibilityTests.RollbackRestoresLateNestedAddress(DatabaseTestRoot)),
+            (nameof(ReadVisibilityTests.RollbackRestoresNestedAddress), () => ReadVisibilityTests.RollbackRestoresNestedAddress(DatabaseTestRoot)),
+            (nameof(RestoreTableTests), () => RestoreTableTests.Run(DatabaseTestRoot)),
+            (nameof(TransactionalCommitOrderTests), () => TransactionalCommitOrderTests.Run(DatabaseTestRoot)),
+            (nameof(WriteBufferOwnershipTests), () => WriteBufferOwnershipTests.Run(DatabaseTestRoot)),
+            (nameof(StoragePhaseTests), () => StoragePhaseTests.Run(DatabaseTestRoot)),
+            (nameof(PartialOverwriteTests), () => PartialOverwriteTests.Run(DatabaseTestRoot)),
+            (nameof(DynamicEmptyBlockTests), () => DynamicEmptyBlockTests.Run(DatabaseTestRoot)),
+            (nameof(RowLinkReassignmentTests), () => RowLinkReassignmentTests.Run(DatabaseTestRoot)),
+            (nameof(NestedPointerWidthTests), () => NestedPointerWidthTests.Run(DatabaseTestRoot)),
+            (nameof(NestedSlotIndexTests), () => NestedSlotIndexTests.Run(DatabaseTestRoot)),
+            (nameof(NestedWriteKeyTests), () => NestedWriteKeyTests.Run(DatabaseTestRoot)),
+            (nameof(EmptyKeyTraversalTests), () => EmptyKeyTraversalTests.Run(DatabaseTestRoot)),
+            (nameof(ReaderWriterLockDisposeTests), ReaderWriterLockDisposeTests.Run),
+            (nameof(DynamicBlockAddressTests), () => DynamicBlockAddressTests.Run(DatabaseTestRoot)),
+            (nameof(WriteValidationTests), () => WriteValidationTests.Run(DatabaseTestRoot)),
+            (nameof(NestedReopenTests), () => NestedReopenTests.Run(DatabaseTestRoot)),
             (nameof(LianaTrieRegressionTests.EarlyDisposedNestedTablesFollowMasterTransaction), LianaTrieRegressionTests.EarlyDisposedNestedTablesFollowMasterTransaction),
             (nameof(LianaTrieRegressionTests.OpenNestedTableSupportsRepeatedCommitCycles), LianaTrieRegressionTests.OpenNestedTableSupportsRepeatedCommitCycles),
             (nameof(LianaTrieRegressionTests.TraversalContractMatchesReferenceModel), LianaTrieRegressionTests.TraversalContractMatchesReferenceModel),
             (nameof(LianaTrieRegressionTests.ReadOnlyPointLookupsPreserveGenerationMapsAndFiles), LianaTrieRegressionTests.ReadOnlyPointLookupsPreserveGenerationMapsAndFiles),
             (nameof(LianaTrieRegressionTests.DiskPointReadFastPathPreservesBoundariesAndEagerRows), LianaTrieRegressionTests.DiskPointReadFastPathPreservesBoundariesAndEagerRows),
+            (nameof(LianaTrieRegressionTests.DiskLazyPointReadBoundsShortKeyProbes), LianaTrieRegressionTests.DiskLazyPointReadBoundsShortKeyProbes),
             (nameof(LianaTrieRegressionTests.AlternativeTraversalsAreIterativeAndIsolated), LianaTrieRegressionTests.AlternativeTraversalsAreIterativeAndIsolated),
             (nameof(LianaTrieRegressionTests.RecursiveNestedTraversalsAreIterative), LianaTrieRegressionTests.RecursiveNestedTraversalsAreIterative),
             (nameof(LianaTrieRegressionTests.ChangeKeyPreservesDirtySiblingBranches), LianaTrieRegressionTests.ChangeKeyPreservesDirtySiblingBranches),
@@ -244,6 +822,12 @@ internal static class Program
             (nameof(InsertIfAbsentPreservesNestedTable), InsertIfAbsentPreservesNestedTable),
             (nameof(NestedStructuralKeyCacheSurvivesMutationAndRename), NestedStructuralKeyCacheSurvivesMutationAndRename),
             (nameof(PartialValueRangesAreOverflowSafe), PartialValueRangesAreOverflowSafe),
+            (nameof(TransactionOwnerTests.OwnerAndSessions), TransactionOwnerTests.OwnerAndSessions),
+            (nameof(TransactionOwnerTests.SorterOwnership), TransactionOwnerTests.SorterOwnership),
+            (nameof(TransactionOwnerTests.CommitParticipants), () => TransactionOwnerTests.CommitParticipants(DatabaseTestRoot)),
+            (nameof(TransactionOwnerTests.StaleTransaction), () => TransactionOwnerTests.StaleTransaction(DatabaseTestRoot)),
+            (nameof(TransactionOwnerTests.FailedSession), TransactionOwnerTests.FailedSession),
+            (nameof(TransactionOwnerTests.SessionArguments), TransactionOwnerTests.SessionArguments),
             (nameof(RandomKeySorterKeepsFinalOperation), RandomKeySorterKeepsFinalOperation),
             (nameof(RandomKeySorterRollbackDropsPendingOperations), RandomKeySorterRollbackDropsPendingOperations),
             (nameof(RandomKeySorterUsesValueConversionAndNeverAutoFlushes), RandomKeySorterUsesValueConversionAndNeverAutoFlushes),
@@ -253,6 +837,8 @@ internal static class Program
             (nameof(ObjectIdentityRemainsBufferedUntilCommit), ObjectIdentityRemainsBufferedUntilCommit),
             (nameof(SelectDirectOnMissingTableIsEmpty), SelectDirectOnMissingTableIsEmpty),
             (nameof(MutationsAreRejectedOnAnotherThread), MutationsAreRejectedOnAnotherThread),
+            (nameof(ReservationPatternTests), () => ReservationPatternTests.Run(DatabaseTestRoot)),
+            (nameof(WriterHandoffTests), () => WriterHandoffTests.Run(DatabaseTestRoot)),
             (nameof(CoordinatorDoesNotLoseWakeups), CoordinatorDoesNotLoseWakeups),
             (nameof(MultiSelectMergesAndKeepsTieOrder), MultiSelectMergesAndKeepsTieOrder),
             (nameof(MultiSelectRejectsVariableLengthKeys), MultiSelectRejectsVariableLengthKeys),
@@ -296,6 +882,8 @@ internal static class Program
         (string Name, Action Test)[] tests =
         {
             (nameof(CoordinatorTargetsEligibleWaitersAndPreservesConflictOrder), CoordinatorTargetsEligibleWaitersAndPreservesConflictOrder),
+            (nameof(ReservationPatternTests), () => ReservationPatternTests.Run(DatabaseTestRoot)),
+            (nameof(WriterHandoffTests), () => WriterHandoffTests.Run(DatabaseTestRoot)),
             (nameof(CoordinatorDoesNotLoseWakeups), CoordinatorDoesNotLoseWakeups),
             (nameof(CoordinatorOverlappingRingCompletes), CoordinatorOverlappingRingCompletes),
             (nameof(CoordinatorCleansUpNotifyAheadFailure), CoordinatorCleansUpNotifyAheadFailure),
@@ -2426,7 +3014,7 @@ internal static class Program
 
     private static void AlternativeDiskTableReopens()
     {
-        string folder = CreateDatabaseFolder(nameof(AlternativeDiskTableReopens));
+        string folder = Path.GetFullPath(CreateDatabaseFolder(nameof(AlternativeDiskTableReopens)));
         string mainFolder = Path.Combine(folder, "main");
         string alternativeFolder = Path.Combine(folder, "alternative");
 
@@ -2457,6 +3045,8 @@ internal static class Program
                 Assert(row.Exists, "Alternative disk table was not reopened.");
                 AssertEqual("stored-on-disk", row.Value, "Alternative disk table value after reopen.");
             }
+
+            PlacementApprovalTests.CheckSeparateInstances(folder, mainFolder, alternativeFolder);
         }
         finally
         {

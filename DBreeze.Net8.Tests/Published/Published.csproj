@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TrimMode>full</TrimMode>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../DBreeze.Net8/DBreeze.Net8.csproj" Condition="'$(DBreezeAssemblyReference)' == ''" />
+    <Reference Include="DBreeze" HintPath="$(DBreezeAssemblyReference)" Condition="'$(DBreezeAssemblyReference)' != ''" />
+    <Compile Include="../DeepCopyGraphTests.cs" />
+    <Compile Include="../DbXmlMemberTests.cs" />
+    <Compile Include="../DbXmlTests.cs" />
+    <!-- Preserve the application's reflected models. DBreeze itself must be trimmed. -->
+    <TrimmerRootAssembly Include="$(AssemblyName)" />
+  </ItemGroup>
+</Project>

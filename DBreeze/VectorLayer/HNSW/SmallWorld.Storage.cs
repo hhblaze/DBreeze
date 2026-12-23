@@ -15,6 +15,11 @@ using System.Numerics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+#if DBREEZE_VECTOR_CYCLES
+using QuantizerSettings = DBreeze.HNSW.TurboQuantMath.GraphSettings;
+#else
+using QuantizerSettings = DBreeze.HNSW.TurboQuantParams;
+#endif
 
 
 namespace DBreeze.HNSW
@@ -34,6 +39,9 @@ namespace DBreeze.HNSW
             void ClearItemsCache();
             //TItem NormalizeVector(TItem vector);
             void FlushAddItems(bool externalTableForVectorsAvailable);
+#if DBREEZE_VECTOR_CYCLES
+            void MarkReplacement(long externalId);
+#endif
 
             Func<TItem, TItem, TDistance> GetDistanceFunction();
             Func<TItem, TItem> GetNormalizeFunction();
@@ -68,6 +76,27 @@ namespace DBreeze.HNSW
             public DBreeze.Transactions.Transaction tran { get; set; }
 
             protected ReaderWriterLockSlim _sync = new ReaderWriterLockSlim();
+
+#if DBREEZE_VECTOR_CYCLES
+            // Only the writer touches this list. Keep the old coordinates available
+            // to graph workers until the new batch has been stored.
+            private List<long> replacements;
+
+            public void MarkReplacement(long externalId)
+            {
+                (replacements ??= new List<long>()).Add(externalId);
+            }
+
+            protected void FinishReplacements(int keepPrefix, int lastPrefix)
+            {
+                if (replacements == null) return;
+                foreach (long id in replacements)
+                    for (int prefix = 5; prefix <= lastPrefix; prefix++)
+                        if (prefix != keepPrefix)
+                            tran.RemoveKey(TableName, prefix.ToIndex(id));
+                replacements.Clear();
+            }
+#endif
             
             /// <summary>
             /// 
@@ -107,8 +136,12 @@ namespace DBreeze.HNSW
              
             public NodeDB GetDBNode(int bucketId, int nodeId)
             {
+#if DBREEZE_VECTOR_CYCLES
+                return NodeDB.BiserDecode(tran.ReadVectorValue(TableName, 2.ToIndex(bucketId, nodeId)));
+#else
                 var row = tran.Select<byte[], byte[]>(this.TableName, 2.ToIndex(bucketId, nodeId));
                 return NodeDB.BiserDecode(row.Value);
+#endif
             }
 
             public void FlushBucket(Bucket bucket)
@@ -131,7 +164,16 @@ namespace DBreeze.HNSW
                 List<BucketDB> ret = new List<BucketDB>();
                 foreach (var row in tran.SelectForwardFromTo<byte[], byte[]> (this.TableName, 3.ToIndex((int)0),true,3.ToIndex(int.MaxValue),false))
                 {
+#if DBREEZE_VECTOR_CYCLES
+                    var bucket = BucketDB.BiserDecode(row.Value);
+                    var key = row.Key;
+                    if (bucket == null || key.Length != 5 ||
+                        (System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(key.AsSpan(1)) ^ int.MinValue) != bucket.BucketId)
+                        throw new System.IO.InvalidDataException($"HNSW table '{TableName}': invalid bucket metadata.");
+                    ret.Add(bucket);
+#else
                     ret.Add(BucketDB.BiserDecode(row.Value));
+#endif
                 }
                 return ret;
             }
@@ -149,11 +191,30 @@ namespace DBreeze.HNSW
             /// TurboQuant configuration for this storage instance.
             /// Set by Composer during initialization.
             /// </summary>
-            internal TurboQuantParams _tqp = null;
+            internal QuantizerSettings _tqp = null;
 
             public void SetTurboQuantParams(TurboQuantParams tqp)
             {
+#if DBREEZE_VECTOR_CYCLES
+                // Keep one validated copy per graph so the encoder sees the same settings
+                // throughout a batch, including work done by other threads.
+                var mode = tqp.Mode;
+                int width = tqp.BitWidth;
+                if (mode != eTurboQuantMode.None && width > 0)
+                {
+                    if (mode != eTurboQuantMode.MSE && mode != eTurboQuantMode.InnerProduct)
+                        throw new ArgumentOutOfRangeException("TurboQuant.Mode", mode, "Unknown quantization mode.");
+                    // InnerProduct stores one extra sign bit outside the MSE codebook.
+                    if (width > (mode == eTurboQuantMode.MSE ? 8 : 9))
+                        throw new ArgumentOutOfRangeException("TurboQuant.BitWidth", width, "Unsupported codebook width.");
+                }
+                _tqp ??= new QuantizerSettings();
+                _tqp.Mode = mode;
+                _tqp.BitWidth = width;
+                _tqp.RandomSeed = tqp.RandomSeed;
+#else
                 _tqp = tqp;
+#endif
             }
 
             public Func<float[], float[], float> GetDistanceFunction()
@@ -179,41 +240,34 @@ namespace DBreeze.HNSW
 
             float[] SmallWorld<TItem, TDistance>.IStorage<float[], float>.GetItem(long externalId, Func<long, float[]> f=null)
             {
-                if(f != null)
-                    return f(externalId); //TurboQuant compression works only for locally stored vectors
+                if (f != null) return f(externalId);
+                if (itemsCache.TryGetValue(externalId, out var item)) return item;
 
-                if (!itemsCache.TryGetValue(externalId, out var item))
-                {   
-                    if (f != null)
-                    {
-                        item = f(externalId);
-                        if(item == null)
-                            return null;
-                        itemsCache[externalId] = item;
-                    }
-                    else
-                    {
-                        // Try quantized data first (key prefix 6 or 7)
-                        if (_tqp != null && _tqp.IsEnabled)
-                        {
-                            item = TryDequantizeF(externalId);
-                            if (item != null)
-                            {
-                                itemsCache[externalId] = item;
-                                return item;
-                            }
-                        }
+                var mode = _tqp != null && _tqp.IsEnabled ? _tqp.Mode : eTurboQuantMode.None;
+                if (mode != eTurboQuantMode.None)
+                    item = TryDequantizeF(externalId, mode);
 
-                        // Fall back to full-precision GZIPed storage (key prefix 5)
-                        var row = tran.Select<byte[], byte[]>(this.TableName, 5.ToIndex(externalId));
-                        if (!row.Exists)
-                            return null;
-                        var bt = DecompressF(row.Value);
-                        itemsCache[externalId] = bt;
-                        return bt;
+                if (item == null)
+                {
+#if DBREEZE_VECTOR_CYCLES
+                    // Preserve historical precedence for files containing several
+                    // representations. The seed is a table setting, not in the file.
+                    var bytes = tran.ReadVectorValue(TableName, 5.ToIndex(externalId));
+                    if (bytes != null)
+                        item = DecompressF(bytes);
+                    else if (_tqp != null)
+                    {
+                        if (mode != eTurboQuantMode.MSE)
+                            item = TryDequantizeF(externalId, eTurboQuantMode.MSE);
+                        if (item == null && mode != eTurboQuantMode.InnerProduct)
+                            item = TryDequantizeF(externalId, eTurboQuantMode.InnerProduct);
                     }
+#else
+                    var row = tran.Select<byte[], byte[]>(TableName, 5.ToIndex(externalId));
+                    if (row.Exists) item = DecompressF(row.Value);
+#endif
                 }
-
+                if (item != null) itemsCache[externalId] = item;
                 return item;
             }
 
@@ -221,23 +275,33 @@ namespace DBreeze.HNSW
             /// Tries to dequantize a float[] vector from quantized storage.
             /// Tries key prefix 6 (MSE) or 7 (InnerProduct) based on TurboQuant mode.
             /// </summary>
-            private float[] TryDequantizeF(long externalId)
+            private float[] TryDequantizeF(long externalId, eTurboQuantMode mode)
             {
-                if (_tqp.Mode == eTurboQuantMode.MSE)
+                if (mode == eTurboQuantMode.MSE)
                 {
+#if DBREEZE_VECTOR_CYCLES
+                    var bytes = tran.ReadVectorValue(TableName, 6.ToIndex(externalId));
+                    return bytes == null ? null : DecompressQuantizedMseBitPackF(bytes, _tqp);
+#else
                     var row = tran.Select<byte[], byte[]>(this.TableName, 6.ToIndex(externalId));
                     if (!row.Exists)
                         return null;
                     return DecompressQuantizedMseBitPackF(row.Value, _tqp);
                     //return DecompressQuantizedMseF(row.Value, _tqp);
+#endif
                 }
-                else if (_tqp.Mode == eTurboQuantMode.InnerProduct)
+                else if (mode == eTurboQuantMode.InnerProduct)
                 {
+#if DBREEZE_VECTOR_CYCLES
+                    var bytes = tran.ReadVectorValue(TableName, 7.ToIndex(externalId));
+                    return bytes == null ? null : DecompressQuantizedProdBitPackF(bytes, _tqp);
+#else
                     var row = tran.Select<byte[], byte[]>(this.TableName, 7.ToIndex(externalId));
                     if (!row.Exists)
                         return null;
                     return DecompressQuantizedProdBitPackF(row.Value, _tqp);
                     //return DecompressQuantizedProdF(row.Value, _tqp);
+#endif
                 }
                 return null;
             }
@@ -303,6 +367,11 @@ namespace DBreeze.HNSW
 
                     tran.Insert<byte[], byte[]>(this.TableName, 4.ToIndex(el.externalId), el.bucketId.To_4_bytes_array_BigEndian().Concat(el.id.To_4_bytes_array_BigEndian()));
                 }
+#if DBREEZE_VECTOR_CYCLES
+                int prefix = externalTableForVectorsAvailable ? 0 : _tqp == null || !_tqp.IsEnabled ? 5 :
+                    _tqp.Mode == eTurboQuantMode.MSE ? 6 : 7;
+                FinishReplacements(prefix, 7);
+#endif
                 addedItems.Clear();
             }
 
@@ -325,6 +394,16 @@ namespace DBreeze.HNSW
         }
 
         #region Quantized Compression Utilities for float[]
+
+#if DBREEZE_VECTOR_CYCLES
+        private static TurboQuantMath.Matrices<float> Transform(QuantizerSettings settings, int dim)
+            => settings.ForDimension(dim);
+#elif NET6FUNC
+        private static TurboQuantMath.Matrices<float> Transform(QuantizerSettings settings, int dim)
+            => TurboQuantMath.Matrices<float>.Get(dim, settings.RandomSeed);
+#else
+        private static int Transform(QuantizerSettings settings, int dim) => settings.RandomSeed;
+#endif
 
         /// <summary>
         /// Packs an array of byte values (each bounded by 'bits') into a dense bit-stream.
@@ -422,10 +501,10 @@ namespace DBreeze.HNSW
         /// Compresses a float[] vector into MSE quantized and bit-packed byte format.
         /// Format: [dim:2 bytes LE][bitWidth:1 byte][norm:4 bytes float LE][packedIndices]
         /// </summary>
-        internal static byte[] CompressQuantizedMseBitPackF(float[] vector, TurboQuantParams tqp)
+        internal static byte[] CompressQuantizedMseBitPackF(float[] vector, QuantizerSettings tqp)
         {
             int dim = vector.Length;
-            byte[] indices = TurboQuantMath.QuantizeMseF(vector, dim, tqp.BitWidth, tqp.RandomSeed, out float norm);
+            byte[] indices = TurboQuantMath.QuantizeMseF(vector, dim, tqp.BitWidth, Transform(tqp, dim), out float norm);
 
             byte[] packedIndices = PackBits(indices, dim, tqp.BitWidth);
 
@@ -465,7 +544,7 @@ namespace DBreeze.HNSW
         /// <summary>
         /// Decompresses bit-packed MSE quantized data back to float[].
         /// </summary>
-        internal static float[] DecompressQuantizedMseBitPackF(byte[] data, TurboQuantParams tqp)
+        internal static float[] DecompressQuantizedMseBitPackF(byte[] data, QuantizerSettings tqp)
         {
             int offset = 0;
             // Dimension (little-endian)
@@ -495,17 +574,17 @@ namespace DBreeze.HNSW
 
             byte[] indices = UnpackBits(data, offset, dim, bitWidth);
 
-            return TurboQuantMath.DequantizeMseF(indices, dim, bitWidth, tqp.RandomSeed, norm);
+            return TurboQuantMath.DequantizeMseF(indices, dim, bitWidth, Transform(tqp, dim), norm);
         }
 
         /// <summary>
         /// Compresses a float[] vector into InnerProduct bit-packed byte format.
         /// Format: [dim:2 LE][bitWidth:1][norm:4 LE][residualNorm:4 LE][packedMseIndices][packedQjlSigns]
         /// </summary>
-        internal static byte[] CompressQuantizedProdBitPackF(float[] vector, TurboQuantParams tqp)
+        internal static byte[] CompressQuantizedProdBitPackF(float[] vector, QuantizerSettings tqp)
         {
             int dim = vector.Length;
-            TurboQuantMath.QuantizeProdSafeF(vector, dim, tqp.BitWidth, tqp.RandomSeed,
+            TurboQuantMath.QuantizeProdSafeF(vector, dim, tqp.BitWidth, Transform(tqp, dim),
                 out byte[] mseIndices, out sbyte[] qjlSigns, out float residualNorm, out float norm);
 
             int mseBits = Math.Max(1, tqp.BitWidth - 1);
@@ -570,7 +649,7 @@ namespace DBreeze.HNSW
         /// <summary>
         /// Decompresses InnerProduct bit-packed data back to float[].
         /// </summary>
-        internal static float[] DecompressQuantizedProdBitPackF(byte[] data, TurboQuantParams tqp)
+        internal static float[] DecompressQuantizedProdBitPackF(byte[] data, QuantizerSettings tqp)
         {
             int offset = 0;
 
@@ -626,7 +705,7 @@ namespace DBreeze.HNSW
 
             sbyte[] qjlSigns = UnpackQjlSigns(data, offset, dim);
 
-            return TurboQuantMath.DequantizeProdF(mseIndices, qjlSigns, dim, bitWidth, tqp.RandomSeed, norm, residualNorm);
+            return TurboQuantMath.DequantizeProdF(mseIndices, qjlSigns, dim, bitWidth, Transform(tqp, dim), norm, residualNorm);
         }
 
         #endregion
@@ -882,25 +961,17 @@ namespace DBreeze.HNSW
 
             double[] SmallWorld<TItem, TDistance>.IStorage<double[], double>.GetItem(long externalId, Func<long, double[]> f)
             {
-                if (f != null)
-                    return f(externalId);
-
-                if (!itemsCache.TryGetValue(externalId, out var item))
-                {
-                    if (f != null)
-                    {
-                        item = f(externalId);
-                        itemsCache[externalId] = item;
-                    }
-                    else
-                    {
-                        var row = tran.Select<byte[], byte[]>(this.TableName, 5.ToIndex(externalId));
-                        var bt = DecompressD(row.Value);
-                        itemsCache[externalId] = bt;
-                        return bt;
-                    }
-                }
-
+                if (f != null) return f(externalId);
+                if (itemsCache.TryGetValue(externalId, out var item)) return item;
+#if DBREEZE_VECTOR_CYCLES
+                var bytes = tran.ReadVectorValue(TableName, 5.ToIndex(externalId));
+                if (bytes == null) return null;
+                item = DecompressD(bytes);
+#else
+                var row = tran.Select<byte[], byte[]>(TableName, 5.ToIndex(externalId));
+                item = DecompressD(row.Value);
+#endif
+                itemsCache[externalId] = item;
                 return item;
             }
 
@@ -937,6 +1008,9 @@ namespace DBreeze.HNSW
                     tran.Insert<byte[], byte[]>(this.TableName, 4.ToIndex(el.externalId), el.bucketId.To_4_bytes_array_BigEndian().Concat(el.id.To_4_bytes_array_BigEndian()));
                 }
 
+#if DBREEZE_VECTOR_CYCLES
+                FinishReplacements(externalTableForVectorsAvailable ? 0 : 5, 5);
+#endif
                 addedItems.Clear();
             }
 

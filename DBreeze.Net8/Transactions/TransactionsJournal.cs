@@ -22,55 +22,85 @@ namespace DBreeze.Transactions
     public class TransactionsJournal : IDisposable
     {
         internal DBreezeEngine Engine=null;
-        static string JournalFileName = "_DBreezeTranJrnl";
+        internal const string JournalFileName = "_DBreezeTranJrnl";
 
         TrieSettings LTrieSettings = null;
         IStorage Storage = null;
         LTrie LTrie = null;
 
-        object lock_transactionNumber = new object();
         ulong _transactionNumber = 0;
 
-        DbReaderWriterLock _sync_transactionsTables = new DbReaderWriterLock();
-        readonly object _sync_journalIo = new object();
-
-        /// <summary>
-        /// We try to clear tranasction file, when its length is more then 10MB and if it's possible
-        /// </summary>
-        const long MaxlengthOfTransactionFile = 1024 * 1024 * 10;
-      
-        
-
-        /// <summary>
-        /// Key: transaction number, counting up from the engine start
-        /// Value: Dictionary containing as a Key usertableName, as value link to the table
-        /// </summary>
-        Dictionary<ulong, Dictionary<string, ITransactable>> _transactionsTables = new Dictionary<ulong, Dictionary<string, ITransactable>>();
-
-        public TransactionsJournal(DBreezeEngine DBreezeEngine)
+        // Once finishing starts the participant set is immutable. No lock is
+        // held while user callbacks run, even for an unrelated transaction.
+        private sealed class Group
         {
-            Engine = DBreezeEngine;
-
-            this.Init();
+            internal readonly Dictionary<string, ITransactable> Tables = new(StringComparer.Ordinal);
+            internal bool Finishing;
+            internal byte[] MarkerKey;
+            internal int Finalized;
         }
 
-        private void Init()
+        private readonly Dictionary<ulong, Group> _transactionsTables = new();
+        private readonly object _sync_journalIo = new();
+        private readonly TransactionsJournal _sharedOwner;
+        private readonly DBreeze.Storage.RemoteInstance.IRemoteInstanceCommunicator _transport;
+        private bool _disposed;
+        private const long MaxlengthOfTransactionFile = 1024 * 1024 * 10;
+
+        public TransactionsJournal(DBreezeEngine DBreezeEngine)
+            : this(DBreezeEngine, forEngine: false) { }
+
+        internal TransactionsJournal(DBreezeEngine engine, bool forEngine,
+            ReadOnlyMemory<byte> journalIds = default, string incompleteQueueMarker = null)
+        {
+            Engine = engine;
+            // Storage is mutable. A memory or remote engine cannot supply the
+            // schema for a disk journal found under its configured folder.
+            if (!forEngine && engine.Configuration?.Storage == DBreezeConfiguration.eStorage.DISK)
+            {
+                if (engine.Disposed)
+                    throw new ObjectDisposedException(nameof(DBreezeEngine));
+                if (engine._transactionsJournal?.Storage is not StorageLayer { IsLocalDisk: true })
+                    throw new InvalidOperationException("A disk journal requires a disk engine.");
+            }
+            if (engine.Configuration?.Storage == DBreezeConfiguration.eStorage.RemoteInstance)
+            {
+                _transport = forEngine ? engine.RemoteTransport : engine.Configuration.RICommunicator;
+                if (!forEngine)
+                {
+                    // Only the engine bootstraps recovery. Opening a second
+                    // remote trie would recreate the file behind its live ID.
+                    if (engine.Disposed)
+                        throw new ObjectDisposedException(nameof(DBreezeEngine));
+                    var owner = engine._transactionsJournal;
+                    if (owner == null || _transport == null || !ReferenceEquals(owner._transport, _transport))
+                        throw new InvalidOperationException("A remote journal requires the engine's active transport.");
+                    if (!engine.DBisOperable)
+                        throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.DB_IS_NOT_OPERABLE,
+                            engine.DBisOperableReason, null);
+                    _sharedOwner = owner;
+                    return;
+                }
+            }
+
+            Init(journalIds, incompleteQueueMarker);
+        }
+
+        private void Init(ReadOnlyMemory<byte> journalIds, string incompleteQueueMarker)
         {
             try
             {
-                LTrieSettings = new TrieSettings()
-                {
-                     InternalTable = true,
-                     //SkipStorageBuffer = true
-                };
+                LTrieSettings = Engine.HasRegisteredPlacement
+                    ? new FSR.RetainedSystemSettings { ExpectedIds = journalIds } : new TrieSettings();
+                LTrieSettings.InternalTable = true;
 
-                Storage = new StorageLayer(Path.Combine(Engine.MainFolder, JournalFileName), LTrieSettings, Engine.Configuration);
+                Storage = new StorageLayer(Path.Combine(Engine.MainFolder, JournalFileName), LTrieSettings, Engine, mode: Engine.ExistingTableMode);
                  //Storage = new TrieDiskStorage(Path.Combine(Engine.MainFolder, JournalFileName), LTrieSettings, Engine.Configuration);
                  LTrie = new LTrie(Storage);
 
                  LTrie.TableName = "DBreeze.TranJournal";
 
-                 this.RestoreNotFinishedTransactions();
+                 this.RestoreNotFinishedTransactions(incompleteQueueMarker);
             }
             catch (Exception)
             {
@@ -106,64 +136,94 @@ namespace DBreeze.Transactions
 
         public void Dispose()
         {
-            LTrie journalToDispose = null;
-            _sync_transactionsTables.EnterWriteLock();
-            try
+            lock (_transactionsTables)
             {
+                if (_disposed)
+                    return;
+                _disposed = true;
                 _transactionsTables.Clear();
-                journalToDispose = LTrie;
-                LTrie = null;
             }
-            finally
-            {
-                _sync_transactionsTables.ExitWriteLock();
-            }
+
+            if (_sharedOwner != null)
+                return;
 
             lock (_sync_journalIo)
-                journalToDispose?.Dispose();
+            {
+                var journal = LTrie;
+                LTrie = null;
+                journal?.Dispose();
+            }
         }
 
-
-
-        private void RestoreNotFinishedTransactions()
+        private void RestoreNotFinishedTransactions(string incompleteQueueMarker)
         {
-            //TODO Trie settings from the table must be taken from schema (when they will differ)
-
-            //STORE FILE NAME of rollback not table name
             try
             {
-                byte[] btCommittedTablesNames =null;
-                List<string> committedTablesNames = new List<string>();
-
-                if (LTrie.Count(false) == 0)     //All ok
+                // A committed queue discards its rollback marker. Otherwise a
+                // torn marker must stop recovery before any decision is consumed.
+                void RequireCompleteQueueMarker()
                 {
-                    RecreateJournalStorage();
+                    if (incompleteQueueMarker != null)
+                        throw new InvalidDataException($"Incomplete DBreeze rollback marker: '{incompleteQueueMarker}'.");
+                }
+
+                var decisionCount = LTrie.Count(false);
+                if (decisionCount == 0)
+                {
+                    RequireCompleteQueueMarker();
+                    // A registered open requires all three files. An empty journal
+                    // below the usual recycling threshold can be reused exactly
+                    // as it is between commits in a single engine session.
+                    if (!Engine.HasRegisteredPlacement || Storage.Length > MaxlengthOfTransactionFile)
+                        RecreateJournalStorage();
                     return;
                 }
 
-                DBreeze.LianaTrie.LTrie ltrie = null;
-                                
-
+                // Recreating this journal removes all its decisions. Decode and
+                // resolve all of them before finalizing even the first participant.
+                var schema = Engine.DBreezeSchema;
+                var participants = new List<Scheme.CommittedRecoveryTable>();
+                bool hasTextQueue = false;
+                // The rollback marker is per table. When several decisions share
+                // a name, preserve first occurrence order and finalize it once.
+                var seen = decisionCount > 1 ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
                 foreach (var row in LTrie.IterateForward(true, false))
                 {
-                    btCommittedTablesNames = row.GetFullValue(true);
-
-                    committedTablesNames = TransactionJournalPayloadCodec.Deserialize(
-                        System.Text.Encoding.UTF8.GetString(btCommittedTablesNames));
-
-                    foreach (var fn in committedTablesNames)
-                    {                       
-                        ltrie = Engine.DBreezeSchema.OpenTableForCommittedRecovery(fn);
-                        if (ltrie != null)
-                            ltrie.Dispose();
-                        DurabilityTestHooks.Hit("journal.recovery-participant-finalized");
-
+                    var names = TransactionJournalPayloadCodec.DeserializeDecision(
+                        Encoding.UTF8.GetString(row.GetFullValue(true)), out string stores, out bool textQueue, out string[] files);
+                    hasTextQueue |= textQueue;
+                    for (int i = 0; i < names.Count; i++)
+                    {
+                        string name = names[i];
+                        if (seen != null && seen.TryGetValue(name, out int index))
+                        {
+                            // A legacy occurrence cannot weaken a later requirement.
+                            if (stores != null || files != null)
+                                participants[index] = new Scheme.CommittedRecoveryTable(schema, name, stores?[i], files?[i]);
+                            continue;
+                        }
+                        seen?.Add(name, participants.Count);
+                        participants.Add(new Scheme.CommittedRecoveryTable(schema, name, stores?[i], files?[i]));
                     }
-
-                    committedTablesNames.Clear();
                 }
 
-                //If all ok, recreate file
+                // Check local roots across all decisions before clearing any marker.
+                // Older Restore calls could also journal an already transferred donor.
+                if (hasTextQueue)
+                    participants.Add(new Scheme.CommittedRecoveryTable(schema));
+                else
+                    RequireCompleteQueueMarker();
+                participants.RemoveAll(static table => table.HasNoDiskFiles());
+                bool? supportsRemoteCheck = null;
+                foreach (var participant in participants)
+                    participant.CheckRemoteFile(schema, ref supportsRemoteCheck);
+
+                foreach (var participant in participants)
+                {
+                    participant.FinalizeCommit(schema);
+                    DurabilityTestHooks.Hit("journal.recovery-participant-finalized");
+                }
+
                 RecreateJournalStorage();
                 DurabilityTestHooks.Hit("journal.removed");
             }
@@ -190,154 +250,213 @@ namespace DBreeze.Transactions
 
 
         /// <summary>
-        /// Every table inside of the transaction before calling Transaction Commit, goes to this in-memory dictionary
+        /// Register a participant before the group starts finalizing.
         /// </summary>
-        /// <param name="tranNumber"></param>
-        /// <param name="table"></param>
         public void AddTableForTransaction(ulong tranNumber, ITransactable table)
         {
-
-            _sync_transactionsTables.EnterWriteLock();
-            try
+            string name = table.TableName;
+            ArgumentNullException.ThrowIfNull(name, "key");
+            lock (_transactionsTables)
             {
-                Dictionary<string, ITransactable> tbls = null;
-                _transactionsTables.TryGetValue(tranNumber, out tbls);
-
-                if (tbls == null)
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (!_transactionsTables.TryGetValue(tranNumber, out var group))
                 {
-                    tbls = new Dictionary<string, ITransactable>();
-                    tbls.Add(table.TableName, table);
-                    _transactionsTables.Add(tranNumber, tbls);
+                    group = new Group();
+                    _transactionsTables.Add(tranNumber, group);
                 }
-                else
-                {
-                    if (!tbls.ContainsKey(table.TableName))
-                        tbls.Add(table.TableName, table);
-                }
-            }
-            catch (System.Exception)
-            {
-                //Called from TransactionCoordinator.Commit
-                throw;
-            }
-            finally
-            {
-                _sync_transactionsTables.ExitWriteLock();
-            }
+                else if (group.Finishing || group.MarkerKey != null)
+                    throw new InvalidOperationException("Cannot add a participant after finalization has started.");
 
+                group.Tables.TryAdd(name, table);
+            }
         }
 
-        public void FinishTransaction(ulong tranNumber)
+        /// <summary>
+        /// Persist the decision and finalize participants in registration order.
+        /// A retry resumes at the first participant that did not return successfully.
+        /// In an additional remote journal only registered table names are recoverable.
+        /// Other callbacks participate in this instance only and are not replayed on startup.
+        /// </summary>
+        public void FinishTransaction(ulong tranNumber) => FinishGroup(tranNumber, null);
+
+        internal void FinishGroup(ulong tranNumber, LTrie textQueue)
         {
-            Dictionary<string, ITransactable> transactionTables = null;
-            _sync_transactionsTables.EnterReadLock();
+            Group group;
+            lock (_transactionsTables)
+            {
+                if (!_transactionsTables.TryGetValue(tranNumber, out group))
+                    return;
+                if (group.Finishing)
+                    throw new InvalidOperationException("This transaction is already being finalized.");
+                group.Finishing = true;
+            }
+
+            bool finished = false;
             try
             {
-                Dictionary<string, ITransactable> tables;
-                if (_transactionsTables.TryGetValue(tranNumber, out tables))
-                    transactionTables = new Dictionary<string, ITransactable>(tables, StringComparer.Ordinal);
-            }
-            finally
-            {
-                _sync_transactionsTables.ExitReadLock();
-            }
+                textQueue?.ValidateCommitFinish();
+                group.MarkerKey ??= PersistDecision(tranNumber, group, textQueue != null);
 
-            if (transactionTables == null)
-                return;
-
-            // Preserve participant enumeration order in the canonical cross-version payload.
-            List<string> committedTablesNames = new List<string>(transactionTables.Keys);
-            string serTbls = TransactionJournalPayloadCodec.Serialize(committedTablesNames);
-            byte[] btSerTbls = Encoding.UTF8.GetBytes(serTbls);
-            byte[] key = tranNumber.To_8_bytes_array_BigEndian();
-
-            // 1. Persist the recovery marker before finalizing any table.
-            lock (_sync_journalIo)
-            {
-                    LTrie.Add(ref key, ref btSerTbls);
-                    DurabilityTestHooks.Hit("journal.before-commit-marker");
-                    LTrie.Commit();
-                    DurabilityTestHooks.Hit("journal.committed");
-            }
-
-            // 2. Potentially slow per-table I/O does not hold the journal state lock.
-            // If this throws, the durable marker intentionally remains for startup recovery.
-            foreach (var table in transactionTables.Values)
-            {
-                table.ITRCommitFinished();
-                DurabilityTestHooks.Hit("journal.participant-finalized");
-            }
-
-            // 3. All tables are finalized; remove the marker durably.
-            lock (_sync_journalIo)
-            {
-                    LTrie.Remove(ref key);
-                    LTrie.Commit();
-                    DurabilityTestHooks.Hit("journal.removed");
-            }
-
-            bool journalCanBeCompacted;
-            _sync_transactionsTables.EnterWriteLock();
-            try
-            {
-                _transactionsTables.Remove(tranNumber);
-                journalCanBeCompacted = _transactionsTables.Count == 0;
-            }
-            finally
-            {
-                _sync_transactionsTables.ExitWriteLock();
-            }
-
-            if (journalCanBeCompacted)
-            {
-                lock (_sync_journalIo)
+                int index = 0;
+                foreach (var table in group.Tables.Values)
                 {
-                    // A transaction may have been registered after the first count check and
-                    // may already be waiting to persist its recovery marker. Recheck while the
-                    // journal itself is locked so RecreateFiles cannot erase that marker.
-                    _sync_transactionsTables.EnterReadLock();
-                    try
+                    if (index++ < group.Finalized)
+                        continue;
+                    table.ITRCommitFinished();
+                    group.Finalized++;
+                    DurabilityTestHooks.Hit("journal.participant-finalized");
+                }
+
+                // An older engine can replay a visible task but cannot finish a
+                // prepared queue. Never publish the task ahead of its document.
+                if (textQueue != null)
+                {
+                    textQueue.ITRCommitFinished();
+                    DurabilityTestHooks.Hit("journal.text-queue-finalized");
+                }
+
+                if (group.MarkerKey.Length != 0)
+                    WriteDecision(group.MarkerKey, null, remove: true);
+                finished = true;
+            }
+            finally
+            {
+                lock (_transactionsTables)
+                {
+                    if (finished)
+                        _transactionsTables.Remove(tranNumber);
+                    else
+                        group.Finishing = false;
+                }
+            }
+        }
+
+        private byte[] PersistDecision(ulong tranNumber, Group group, bool textQueue)
+        {
+            var names = new List<string>(group.Tables.Count);
+            // Only the engine knows the physical stores of its participants.
+            // Keep standalone journals and application callbacks in their historical format.
+            bool owned = ReferenceEquals(this, Engine._transactionsJournal);
+            bool local = owned && Storage is StorageLayer { IsLocalDisk: true };
+            bool client = owned && _transport != null;
+            Span<char> stores = !local ? default :
+                group.Tables.Count <= 128 ? stackalloc char[group.Tables.Count] : new char[group.Tables.Count];
+            string[] files = local || client ? new string[group.Tables.Count] : null;
+            foreach (var participant in group.Tables)
+            {
+                if (participant.Value is LTrie tree && tree.GetType() == typeof(LTrie))
+                {
+                    tree.ValidateCommitFinish();
+                    if (local)
                     {
-                        journalCanBeCompacted = _transactionsTables.Count == 0;
+                        // Use the open file. Rules can change after the table was bound.
+                        if (tree.Storage is StorageLayer { StorageForSerializedWrites: FSR disk })
+                        {
+                            stores[names.Count] = 'D';
+                            files[names.Count] = disk.JournalFile(Engine.MainFolder);
+                        }
+                        else if (tree.Storage is StorageLayer { IsMemory: true })
+                        {
+                            stores[names.Count] = 'M';
+                            files[names.Count] = "-";
+                        }
+                        else local = false;
                     }
-                    finally
+                    else if (client)
                     {
-                        _sync_transactionsTables.ExitReadLock();
+                        // Record the actual participant, never a new lookup of a mutable rule.
+                        files[names.Count] = (tree.Storage as StorageLayer)?.StorageForSerializedWrites switch
+                        {
+                            FSR disk => disk.ClientJournalFile(),
+                            RISR remote => Path.GetFileName(remote.Table_FileName),
+                            MSR => "-",
+                            _ => throw new InvalidOperationException("Unknown remote journal participant.")
+                        };
+                    }
+                }
+                else local = client = false;
+                names.Add(participant.Key);
+            }
+            string payload = TransactionJournalPayloadCodec.SerializeDecision(names, local ? stores : default, textQueue, local || client ? files : null);
+            if (_sharedOwner != null)
+            {
+                if (Engine.Disposed)
+                    throw new ObjectDisposedException(nameof(DBreezeEngine));
+                if (!Engine.DBisOperable)
+                    throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.DB_IS_NOT_OPERABLE,
+                        Engine.DBisOperableReason, null);
+
+                // A public remote journal may also contain application callbacks.
+                // Keep those in the retry list, but never invent recovery targets.
+                if (names.RemoveAll(name => !Engine.DBreezeSchema.IfUserTableExists(name)) != 0)
+                {
+                    if (names.Count == 0)
+                        return Array.Empty<byte>(); // finalization started, no disk marker
+                    payload = TransactionJournalPayloadCodec.Serialize(names);
+                }
+            }
+
+            // Only the engine assigns keys in the shared durable namespace.
+            ulong id = _sharedOwner == null ? tranNumber : _sharedOwner.GetTransactionNumber();
+            byte[] key = id.To_8_bytes_array_BigEndian();
+            WriteDecision(key, Encoding.UTF8.GetBytes(payload), remove: false);
+            return key;
+        }
+
+        private void WriteDecision(byte[] key, byte[] payload, bool remove)
+        {
+            var owner = _sharedOwner ?? this;
+            lock (owner._sync_journalIo)
+            {
+                var journal = owner.LTrie ?? throw new ObjectDisposedException(nameof(TransactionsJournal));
+                if (_sharedOwner != null && !Engine.DBisOperable)
+                    throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.DB_IS_NOT_OPERABLE,
+                        Engine.DBisOperableReason, null);
+                try
+                {
+                    if (!remove)
+                    {
+                        journal.Add(ref key, ref payload);
+                        DurabilityTestHooks.Hit("journal.before-commit-marker");
+                        journal.Commit();
+                        DurabilityTestHooks.Hit("journal.committed");
+                        return;
                     }
 
-                    if (journalCanBeCompacted && LTrie.Storage.Length > MaxlengthOfTransactionFile)
+                    journal.Remove(ref key);
+                    journal.Commit();
+                    DurabilityTestHooks.Hit("journal.removed");
+
+                    // Other journal instances have independent registrations.
+                    // Check the physical marker count under the same IO lock.
+                    if (journal.Storage.Length > MaxlengthOfTransactionFile && journal.Count(false) == 0)
+                        owner.RecreateJournalStorage();
+                }
+                catch
+                {
+                    // Normal engine commits report IO failures via the coordinator.
+                    // A standalone remote participant uses this same physical journal.
+                    if (_sharedOwner != null)
                     {
-                        LTrie.Storage.RecreateFiles();
-                        LTrie.Dispose();
-                        Storage = new StorageLayer(Path.Combine(Engine.MainFolder, JournalFileName), LTrieSettings, Engine.Configuration);
-                        LTrie = new LTrie(Storage) { TableName = "DBreeze.TranJournal" };
+                        Engine.DBisOperableReason = "TransactionsJournal.WriteDecision";
+                        Engine.DBisOperable = false;
                     }
+                    throw;
                 }
             }
         }
 
         /// <summary>
-        /// Used in case of failed transaction of multiple tables, to clean in-memory dictionary
+        /// Cancel a registration before a durable decision has been made.
         /// </summary>
-        /// <param name="tranNumber"></param>
         public void RemoveTransactionFromDictionary(ulong tranNumber)
         {
-            _sync_transactionsTables.EnterWriteLock();
-            try
+            lock (_transactionsTables)
             {
-                Dictionary<string, ITransactable> tbls = null;
-                _transactionsTables.TryGetValue(tranNumber, out tbls);
-
-                if (tbls != null)
-                {
-                    tbls.Clear();                   
-                }
-
+                if (_transactionsTables.TryGetValue(tranNumber, out var group) &&
+                    (group.Finishing || group.MarkerKey != null))
+                    throw new InvalidOperationException("Cannot discard a transaction during finalization.");
                 _transactionsTables.Remove(tranNumber);
-            }
-            finally
-            {
-                _sync_transactionsTables.ExitWriteLock();               
             }
         }
 
@@ -347,13 +466,7 @@ namespace DBreeze.Transactions
         /// <returns></returns>
         public ulong GetTransactionNumber()
         {
-            ulong res = 0;
-            lock (lock_transactionNumber)
-            {
-                _transactionNumber++;
-                res = _transactionNumber;
-            }
-            return res;
+            return System.Threading.Interlocked.Increment(ref _transactionNumber);
         }
     }
 }

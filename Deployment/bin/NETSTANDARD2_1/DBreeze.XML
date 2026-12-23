@@ -477,11 +477,10 @@
         </member>
         <member name="M:DBreeze.DataTypes.NestedTable.Technical_SetTable_OverwriteIsNotAllowed">
             <summary>
-            <para>After the end of transaction overwrite will be allowed again.</para>
-            <para>Concerns overwriting of values, trie search nodes and dataBlocks.</para>
-            <para>ref. documentation from [20130412]</para>
+            <para>Disables in-place updates of values, trie nodes and dynamic blocks.</para>
+            <para>In .NET 8, includes InsertPart and applies to a writable nested table while open
+            and until its transaction is disposed.</para>
             </summary>
-            <param name="isAllowed"></param>
         </member>
         <member name="M:DBreeze.DataTypes.NestedTable.InsertDictionary``3(``0,System.Collections.Generic.Dictionary{``1,``2},System.UInt32,System.Boolean)">
             <summary>
@@ -5288,7 +5287,7 @@
         </member>
         <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.EpochTime">
             <summary>
-            Unix Epoch Milliseconds. Fastest for both operations
+            Unix epoch delta in ticks, truncated to whole milliseconds and written as UInt64.
             </summary>
         </member>
         <member name="F:DBreeze.Utils.Biser.JsonSettings.DateTimeStyle.Javascript">
@@ -7472,7 +7471,7 @@
             Set by Composer during initialization.
             </summary>
         </member>
-        <member name="M:DBreeze.HNSW.SmallWorld`2.SmallWorldStorageF.TryDequantizeF(System.Int64)">
+        <member name="M:DBreeze.HNSW.SmallWorld`2.SmallWorldStorageF.TryDequantizeF(System.Int64,DBreeze.HNSW.eTurboQuantMode)">
             <summary>
             Tries to dequantize a float[] vector from quantized storage.
             Tries key prefix 6 (MSE) or 7 (InnerProduct) based on TurboQuant mode.
@@ -7648,7 +7647,9 @@
             <summary>
             Number of bits per coordinate. 
             0 = disabled (full precision, backward compatible).
-            1..8 = enabled. Recommended: 2-4 for good quality, 4 for near-lossless.
+            For local float arrays on .NET 8, MSE accepts 1 through 8 and InnerProduct
+            accepts 1 through 9. InnerProduct widths 1 and 2 both store one centroid
+            bit and one projection sign per coordinate. The header keeps the requested width.
             </summary>
         </member>
         <member name="F:DBreeze.HNSW.TurboQuantParams.Mode">
@@ -7660,7 +7661,8 @@
         <member name="F:DBreeze.HNSW.TurboQuantParams.RandomSeed">
             <summary>
             Seed for deterministic generation of rotation matrix Π and QJL matrix S.
-            Combined with table name hash to produce unique per-table matrices.
+            Keep this value stable when reopening a quantized table on .NET 8.
+            The stored vector does not contain its seed.
             Default = 42.
             </summary>
         </member>
@@ -7673,14 +7675,6 @@
             <summary>
             Creates a clone of these parameters.
             </summary>
-        </member>
-        <member name="M:DBreeze.HNSW.VectorTran.InitForTableD``1(System.String,DBreeze.Transactions.Transaction.VectorTableParameters{System.Double[]})">
-            <summary>
-            
-            </summary>
-            <typeparam name="TVector"></typeparam>
-            <param name="tableName"></param>
-            <param name="vectorTableParameters"></param>
         </member>
         <member name="P:DBreeze.DBreezeConfiguration.Backup">
             <summary>
@@ -8526,12 +8520,12 @@
         </member>
         <member name="F:DBreeze.TextSearch.TextSearchTable.NoisyQuantity">
             <summary>
-            Default value is 1000
+            Limit dictionary entries visited per prefix in stored key order. Default is 1000.
             </summary>
         </member>
         <member name="F:DBreeze.TextSearch.TextSearchTable.SearchCriteriaIsNoisy">
             <summary>
-            
+            Set when a prefix reaches the limit, including an exact count match.
             </summary>
         </member>
         <member name="F:DBreeze.TextSearch.TextSearchTable.ExternalDocumentIdStart">

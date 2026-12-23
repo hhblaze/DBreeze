@@ -7,6 +7,198 @@ internal static class StorageRegressionTests
 {
     private static readonly string DatabaseTestRoot =
         Environment.GetEnvironmentVariable("DBREEZE_TEST_ROOT") ?? @"D:\Temp\DbreezeDbTest";
+    public static void DiskFlushCountsPendingRanges()
+    {
+        foreach (string mode in new[] { "main", "alternative", "backup", "direct", "memory" })
+        {
+            string root = CreateFolder("ranges-" + mode);
+            try
+            {
+                using var config = new DBreezeConfiguration { DBreezeDataFolderName = root,
+                    Storage = mode == "memory" ? DBreezeConfiguration.eStorage.MEMORY : DBreezeConfiguration.eStorage.DISK };
+                if (mode == "alternative")
+                    config.AlternativeTablesLocations.Add("orders", Path.Combine(root, "other"));
+                if (mode == "backup")
+                    config.Backup.BackupFolderName = Path.Combine(root, "backup");
+                if (mode == "direct")
+                {
+                    var direct = new StorageLayer(Path.Combine(root, "1"), new TrieSettings(), config);
+                    try { Exercise(direct, false); }
+                    finally { direct.Table_Dispose(); }
+                    continue;
+                }
+
+                using var db = new DBreezeEngine(config);
+                using var tx = db.GetTransaction();
+                using var child = tx.InsertTable("orders", 42, 0);
+                child.Insert(1, 11);
+                tx.Commit();
+                var trie = Field(Field(child, "_tbl"), "_masterTrie");
+                Exercise((StorageLayer)Field(trie, "Storage"), mode == "main" || mode == "alternative");
+                CheckNestedValue(child);
+            }
+            finally { DeleteFolder(root); }
+        }
+
+        static object Field(object obj, string name) =>
+            obj.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+                .GetValue(obj);
+
+        static void CheckNestedValue(DBreeze.DataTypes.NestedTable t) =>
+            Assert(t.Select<int, int>(1).Value == 11, "Flush test changed the original slot.");
+
+        static void Exercise(StorageLayer storage, bool byRange)
+        {
+            // Operate on a dedicated appended region, leaving all tree nodes intact.
+            long start = DecodePointer(storage.Table_WriteToTheEnd(new byte[1_000_000]));
+            storage.Commit();
+            var underlying = GetTableStorage(storage);
+            int PendingBytes() => (int)Field(underlying, "usedBufferSize");
+            for (int i = 0; i < 500; i++)
+                storage.Table_WriteByOffset(start, new byte[] { 1, 2, 3 });
+            Assert(PendingBytes() == 1500, "Flushed before operation 501.");
+            storage.Table_WriteByOffset(start + 1, new byte[] { 4 });
+            Assert(PendingBytes() == (byRange ? 1501 : 0), "Wrong threshold for overlapping writes.");
+            AssertBytes(new byte[] { 1, 4, 3 }, storage.Table_Read(false, start, 3), "Writer lost overlap.");
+            AssertBytes(new byte[3], storage.Table_Read(true, start, 3), "Published uncommitted bytes.");
+            storage.Rollback();
+            AssertBytes(new byte[3], storage.Table_Read(false, start, 3), "Rollback lost original bytes.");
+            if (!byRange)
+                return;
+
+            for (int i = 0; i < 500; i++)
+                storage.Table_WriteByOffset(start + i * 2, new byte[] { 7 });
+            Assert(PendingBytes() == 500, "Flushed before range 501.");
+            storage.Table_WriteByOffset(start + 1000, new byte[] { 8 });
+            Assert(PendingBytes() == 0, "Range 501 did not flush.");
+            storage.Rollback();
+            AssertBytes(new byte[1001], storage.Table_Read(false, start, 1001), "Lost bytes after range flush.");
+
+            storage.Table_WriteByOffset(start, new byte[999_999]);
+            var block = new byte[1_000_000];
+            block[1] = 9;
+            storage.Table_WriteByOffset(start, block);
+            storage.Table_WriteByOffset(start, block);
+            Assert(PendingBytes() == 2_999_999, "Unexpected byte accounting.");
+            storage.Table_WriteByOffset(start, new byte[] { 8 });
+            Assert(PendingBytes() == 0, "Three million submitted bytes did not flush.");
+            AssertBytes(new byte[2], storage.Table_Read(true, start, 2), "Byte flush exposed a draft.");
+            storage.Commit();
+            AssertBytes(new byte[] { 8, 9 }, storage.Table_Read(true, start, 2), "Commit lost merged bytes.");
+        }
+    }
+
+    public static void MemoryRollbackRanges()
+    {
+        using var config = new DBreezeConfiguration { Storage = DBreezeConfiguration.eStorage.MEMORY };
+        var storage = new StorageLayer("1", new TrieSettings(), config);
+        try
+        {
+            var random = new Random(11);
+            var original = new byte[32_768];
+            random.NextBytes(original);
+            long start = DecodePointer(storage.Table_WriteToTheEnd(original));
+            storage.Commit();
+            var offsets = Enumerable.Range(0, 4096).Select(i => i * 8).ToArray();
+            for (int cycle = 0; cycle < 4; cycle++)
+            {
+                if (cycle == 1) Array.Reverse(offsets);
+                if (cycle > 1) random.Shuffle(offsets);
+                byte[] draft = (byte[])original.Clone();
+                void Write(int at, int length)
+                {
+                    byte[] bytes = new byte[length];
+                    random.NextBytes(bytes);
+                    storage.Table_WriteByOffset(start + at, bytes);
+                    bytes.CopyTo(draft, at);
+                }
+
+                // Separate entries span many pages. Later writes cover both
+                // already protected bytes and previously untouched gaps.
+                foreach (int at in offsets)
+                    Write(at, 3);
+                Write(0, 1);
+                Write(1, 20001);
+                Write(1023, 22481);
+                Write(24574, original.Length - 24574);
+                if (cycle >= 2)
+                    storage.TransactionalCommit();
+
+                AssertBytes(original, storage.Table_Read(true, start, original.Length), "Lost original ranges.");
+                AssertBytes(draft, storage.Table_Read(false, start, draft.Length), "Lost overlaid updates.");
+                Parallel.For(0, 128, i =>
+                {
+                    int pos = i * 257;
+                    AssertBytes(original.AsSpan(pos, 17).ToArray(), storage.Table_Read(true, start + pos, 17),
+                        "Committed read crossed a rollback range incorrectly.");
+                });
+                switch (cycle)
+                {
+                    case 0: storage.Rollback(); break;
+                    case 1: storage.Commit(); original = draft; break;
+                    case 2: storage.TransactionalRollback(); break;
+                    default: storage.TransactionalCommitIsFinished(); original = draft; break;
+                }
+                AssertBytes(original, storage.Table_Read(true, start, original.Length), "Stale committed ranges.");
+                AssertBytes(original, storage.Table_Read(false, start, original.Length), "Incorrect final data.");
+            }
+            foreach (int at in offsets)
+                storage.Table_WriteByOffset(start + at, new byte[] { 1 });
+            storage.RecreateFiles();
+            long fresh = DecodePointer(storage.Table_WriteToTheEnd(new byte[] { 9, 8, 7 }));
+            storage.Commit();
+            AssertBytes(new byte[] { 9, 8, 7 }, storage.Table_Read(true, fresh, 3), "Prior ranges survived recreation.");
+        }
+        finally { storage.Table_Dispose(); }
+    }
+
+    public static void RandomMemoryUpdatesKeepCommittedRows()
+    {
+        string root = CreateFolder("memory-random-updates");
+        try
+        {
+            using var db = new DBreezeEngine(new DBreezeConfiguration
+            {
+                Storage = DBreezeConfiguration.eStorage.MEMORY, DBreezeDataFolderName = root
+            });
+            int[] keys = Enumerable.Range(0, 1700).ToArray();
+            uint seed = 11;
+            for (int i = keys.Length - 1; i > 0; i--)
+            {
+                seed = unchecked(seed * 1664525u + 1013904223u);
+                int j = (int)(seed % (uint)(i + 1));
+                (keys[i], keys[j]) = (keys[j], keys[i]);
+            }
+            void Verify(DBreeze.Transactions.Transaction tx)
+            {
+                Assert(tx.Count("orders") == (ulong)keys.Length, "Wrong committed row count.");
+                foreach (int key in keys)
+                {
+                    var row = tx.Select<int, int>("orders", key);
+                    Assert(row.Exists && row.Value == key, "Wrong original value after a random update.");
+                }
+            }
+            using (var tx = db.GetTransaction())
+            {
+                foreach (int key in keys) tx.Insert("orders", key, key);
+                tx.Commit();
+                Verify(tx);
+                foreach (int key in keys) tx.Insert("orders", key, key + 1);
+                Task.Factory.StartNew(() =>
+                {
+                    using var other = db.GetTransaction();
+                    Verify(other);
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+                    .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+                tx.Rollback();
+                Verify(tx);
+            }
+            using var fresh = db.GetTransaction();
+            Verify(fresh);
+        }
+        finally { DeleteFolder(root); }
+    }
+
     public static void StorageViewsCommitRollbackAndAutoFlush()
     {
         RunStorageViewScenario(DBreezeConfiguration.eStorage.DISK);

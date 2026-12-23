@@ -107,8 +107,16 @@ namespace DBreeze.Storage
 
         #endregion
 
+        // Older targets construct this shared storage through the three-argument overload.
+        private readonly bool _stopOnUnconfirmedCommit;
+
         public RISR(string fileName, TrieSettings trieSettings, DBreezeConfiguration configuration)
+            : this(fileName, trieSettings, configuration, configuration.RICommunicator, false) { }
+
+        internal RISR(string fileName, TrieSettings trieSettings, DBreezeConfiguration configuration,
+            DBreeze.Storage.RemoteInstance.IRemoteInstanceCommunicator transport, bool stopOnUnconfirmedCommit)
         {
+            _stopOnUnconfirmedCommit = stopOnUnconfirmedCommit;
             this._fileName = fileName;
             this._configuration = configuration;
             this._trieSettings = trieSettings;
@@ -116,11 +124,14 @@ namespace DBreeze.Storage
                         
             _backupIsActive = this._configuration.Backup.IsActive;
 
-            //Transforms fileName into ulong digit
-            ulFileName = this._configuration.Backup.BackupFNP.ParseFilename(Path.GetFileNameWithoutExtension(this._fileName));
+            // Only backup records identify a file by its numeric id.
+#if DBREEZE_REMOTE_RECOVERY
+            if (_backupIsActive)
+#endif
+                ulFileName = configuration.Backup.BackupFNP.ParseFilename(Path.GetFileNameWithoutExtension(fileName));
 
             //Setting up RemoteCommander
-            RIC = new DBreeze.Storage.RemoteInstance.RemoteInstanceCommander(configuration.RICommunicator);
+            RIC = new DBreeze.Storage.RemoteInstance.RemoteInstanceCommander(transport);
 
             InitFiles();
         }
@@ -172,39 +183,20 @@ namespace DBreeze.Storage
         {
             lock (lock_fs)
             {
-                RIC.CloseRemoteTable();
-
-                _randBuf.Clear();
-                unchecked { CommittedReadEpoch++; }
-                _rollbackCache.Clear();
-                usedBufferSize = 0;
-                eofRollback = 0;
-                TransactionalCommitIsStarted = false;
-
-                //if (_fsData != null)
-                //{
-                //    _fsData.Close();
-                //    _fsData.Dispose();
-                //    _fsData = null;
-                //}
-
-                //if (_fsRollback != null)
-                //{
-                //    _fsRollback.Close();
-                //    _fsRollback.Dispose();
-                //    _fsRollback = null;
-                //}
-
-                //if (_fsRollbackHelper != null)
-                //{
-                //    _fsRollbackHelper.Close();
-                //    _fsRollbackHelper.Dispose();
-                //    _fsRollbackHelper = null;
-                //}
-
-                _seqBuf.Dispose();
-                unchecked { CommittedReadEpoch++; }
-                _rollbackCache.Clear();
+                try
+                {
+                    RIC.CloseRemoteTable();
+                }
+                finally
+                {
+                    _randBuf.Clear();
+                    _rollbackCache.Clear();
+                    usedBufferSize = 0;
+                    eofRollback = 0;
+                    TransactionalCommitIsStarted = false;
+                    _seqBuf.Dispose();
+                    unchecked { CommittedReadEpoch++; }
+                }
             }
                        
         }
@@ -217,7 +209,15 @@ namespace DBreeze.Storage
           
             try
             {
-                RIC.OpenRemoteTable(this._fileName);
+#if DBREEZE_REMOTE_RECOVERY
+                if (_trieSettings is RemoteRecoverySettings recovery)
+                {
+                    RIC.OpenRemoteTableCore(_fileName, recovery.ExistingOnly ? RemoteRecoverySettings.OpenExisting : (byte)1);
+                    recovery.ValidateLength(_fileName, RIC.DataFileLength);
+                }
+                else
+#endif
+                    RIC.OpenRemoteTable(this._fileName);
 
                 //this._fsData = new FileStream(this._fileName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, _fileStreamBufferSize, FileOptions.WriteThrough);
                 //this._fsRollback = new FileStream(this._fileName + ".rol", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, _fileStreamBufferSize, FileOptions.WriteThrough);
@@ -710,6 +710,7 @@ namespace DBreeze.Storage
         {
             lock (lock_fs)
             {
+                EnsureCommitResolved();
                 RIC.DeleteRemoteTable();
                 //if (_fsData != null)
                 //{
@@ -745,6 +746,9 @@ namespace DBreeze.Storage
                 //File.Delete(this._fileName + ".rhp");
                 
                 InitFiles();
+#if DBREEZE_REMOTE_RECOVERY
+                TransactionalCommitIsStarted = false;
+#endif
 
             }
         }
@@ -804,6 +808,7 @@ namespace DBreeze.Storage
 
             lock (lock_fs)
             {
+                EnsureCommitResolved();
                 //case when incoming data bigger then buffer, we clean buffer and write data directly to the disk
 
                 if (data.Length > _seqBufCapacity)
@@ -863,7 +868,14 @@ namespace DBreeze.Storage
         /// </summary>
         /// <param name="offset"></param>
         /// <param name="data"></param>
+#if DBREEZE_REMOTE_RECOVERY
+        public void Table_WriteByOffset(long offset, byte[] data) =>
+            WriteByOffset(offset, data, copyInput: false);
+
+        internal void WriteByOffset(long offset, byte[] data, bool copyInput)
+#else
         public void Table_WriteByOffset(long offset, byte[] data)
+#endif
         {
 
             /* Emulation of the direct save without random cache */
@@ -891,6 +903,7 @@ namespace DBreeze.Storage
 
             lock (lock_fs)
             {
+                EnsureCommitResolved();
                 if (offset < 0 || offset > Int64.MaxValue - data.Length)
                     throw new ArgumentOutOfRangeException("offset");
                 long writeEnd = offset + data.Length;
@@ -919,7 +932,14 @@ namespace DBreeze.Storage
                     throw new Exception("RISR.WriteByOffset: offset + data.Length > (_fsData.Length + seqEOF)");
                 }
 
+#if DBREEZE_REMOTE_RECOVERY
+                if (copyInput)
+                    _randBuf.AddSnapshot(offset, data);
+                else
+                    _randBuf.Add(offset, data);
+#else
                 _randBuf.Add(offset, data);
+#endif
                 usedBufferSize = checked(usedBufferSize + data.Length);
 
                 //if we are able to store data into buffer lets do it                
@@ -1111,6 +1131,7 @@ namespace DBreeze.Storage
         {
             lock (lock_fs)
             {
+                EnsureCommitResolved();
                 if (offset < 0)
                     throw new ArgumentOutOfRangeException("offset");
                 if (count < 0)
@@ -1445,6 +1466,36 @@ namespace DBreeze.Storage
         #endif
 
 
+        internal bool CommitOutcomeUnknown { get; private set; }
+
+        private void EnsureCommitResolved()
+        {
+            if (CommitOutcomeUnknown)
+                throw new InvalidOperationException("Remote commit outcome unknown. Reopen the database before continuing.");
+        }
+
+        // All callers hold lock_fs. Once the server may have cleared the
+        // marker, replaying even part of the undo log can break a committed row.
+        private void FinalizeCommitMarker()
+        {
+            if (eofRollback == 0)
+                return;
+
+            eofRollback = 0;
+            byte[] marker = eofRollback.To_8_bytes_array_BigEndian();
+            RIC.RollbackHelperFilePosition = 0;
+            // Clear this flag only after all required acknowledgements.
+            CommitOutcomeUnknown = _stopOnUnconfirmedCommit;
+            RollbackHelperWriteExactly(marker, 0, marker.Length, true);
+            DurabilityTestHooks.Hit("storage.zero-marker.flushed");
+            if (_backupIsActive)
+            {
+                _configuration.Backup.WriteBackupElement(ulFileName, 2, 0, marker);
+                _configuration.Backup.Flush();
+            }
+            CommitOutcomeUnknown = false;
+        }
+
         /// <summary>
         /// Cleans all buffers and flushes data to the disk
         /// </summary>
@@ -1452,6 +1503,7 @@ namespace DBreeze.Storage
         {
             lock (lock_fs)
             {
+                EnsureCommitResolved();
                 FlushSequentialBuffer();
                 FlushRandomBuffer();
 
@@ -1464,30 +1516,15 @@ namespace DBreeze.Storage
                     this._configuration.Backup.Flush();
                 }
 
-                if (eofRollback != 0)
-                {
-                    //Finalizing rollback helper
-
-                    eofRollback = 0;
-                    RIC.RollbackHelperFilePosition = 0;
-                    RollbackHelperWriteExactly(eofRollback.To_8_bytes_array_BigEndian(), 0, 8, true);
-                    DurabilityTestHooks.Hit("storage.zero-marker.flushed");
-                    //_fsRollbackHelper.Position = 0;
-                    //_fsRollbackHelper.Write(eofRollback.To_8_bytes_array_BigEndian(), 0, 8);
-                    //NET_Flush(_fsRollbackHelper);
-
-                    if (_backupIsActive)
-                    {
-                        this._configuration.Backup.WriteBackupElement(ulFileName, 2, 0, eofRollback.To_8_bytes_array_BigEndian());
-                        this._configuration.Backup.Flush();
-                    }
-                }
-
+                FinalizeCommitMarker();
                 unchecked { CommittedReadEpoch++; }
                 _rollbackCache.Clear();
 
                 //eofData = this._fsData.Length;
                 eofData = RIC.DataFileLength;
+#if DBREEZE_REMOTE_RECOVERY
+                TransactionalCommitIsStarted = false;
+#endif
                                
             }
         }
@@ -1504,6 +1541,7 @@ namespace DBreeze.Storage
         {
             lock (lock_fs)
             {
+                EnsureCommitResolved();
                 FlushSequentialBuffer();
                 FlushRandomBuffer();
 
@@ -1528,29 +1566,8 @@ namespace DBreeze.Storage
         {
             lock (lock_fs)
             {
-                if (eofRollback != 0)
-                {
-                    //Finalizing rollback helper
-
-                    eofRollback = 0;
-
-                    RIC.RollbackHelperFilePosition = 0;
-                    RollbackHelperWriteExactly(eofRollback.To_8_bytes_array_BigEndian(), 0, 8, true);
-                    DurabilityTestHooks.Hit("storage.zero-marker.flushed");
-
-                    //_fsRollbackHelper.Position = 0;
-                    //_fsRollbackHelper.Write(eofRollback.To_8_bytes_array_BigEndian(), 0, 8);
-                    //NET_Flush(_fsRollbackHelper);
-
-
-
-                    if (_backupIsActive)
-                    {
-                        this._configuration.Backup.WriteBackupElement(ulFileName, 2, 0, eofRollback.To_8_bytes_array_BigEndian());
-                        this._configuration.Backup.Flush();
-                    }
-                }
-
+                EnsureCommitResolved();
+                FinalizeCommitMarker();
                 unchecked { CommittedReadEpoch++; }
                 _rollbackCache.Clear();
 
@@ -1591,6 +1608,9 @@ namespace DBreeze.Storage
                 lock (lock_fs)
                 {
                     RollbackCore();
+#if DBREEZE_REMOTE_RECOVERY
+                    TransactionalCommitIsStarted = false;
+#endif
                 }
             }
             catch (Exception ex)
@@ -1604,6 +1624,7 @@ namespace DBreeze.Storage
 
         private void RollbackCore()
         {
+            EnsureCommitResolved();
             if (_randBuf.Count != 0)
             {
                 usedBufferSize = 0;

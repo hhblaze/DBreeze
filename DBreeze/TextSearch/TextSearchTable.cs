@@ -16,7 +16,7 @@ namespace DBreeze.TextSearch
     /// <summary>
     /// Manager for word aligned bitmap indexes
     /// </summary>
-    public class TextSearchTable
+    public partial class TextSearchTable
     {
         /// <summary>
         /// 
@@ -25,14 +25,22 @@ namespace DBreeze.TextSearch
         string _tableName = String.Empty;
          
         /// <summary>
-        /// Default value is 1000
+        /// Limit dictionary entries visited per prefix in stored key order. Default is 1000.
         /// </summary>
         public int NoisyQuantity = 1000;
         /// <summary>
-        /// 
+        /// Set when a prefix reaches the limit, including an exact count match.
         /// </summary>
         public bool SearchCriteriaIsNoisy = false;
 
+#if DBREEZE_WABI_QUERY
+        /// <summary>Inclusive external byte key at the start of the range. Higher bound when descending.</summary>
+        public byte[] ExternalDocumentIdStart = null;
+        /// <summary>Inclusive external byte key at the end of the range. Lower bound when descending.</summary>
+        public byte[] ExternalDocumentIdStop = null;
+        /// <summary>Return matching documents in reverse order of initial insertion by default.</summary>
+        public bool Descending = true;
+#else
         /// <summary>
         /// If not null limits the search range of the documents.
         /// ExternalDocumentID will be converted into InternalID and will be used as a ranges start
@@ -102,6 +110,7 @@ namespace DBreeze.TextSearch
         }
 
 
+#endif
         internal NestedTable tbWords = null;
         internal NestedTable tbBlocks = null;
         internal NestedTable i2e = null;
@@ -176,11 +185,13 @@ namespace DBreeze.TextSearch
                 i2e.ValuesLazyLoadingIsOn = false;
             }
 
+#if !DBREEZE_WABI_QUERY
             if (this.e2i == null && (ExternalDocumentIdStart != null || ExternalDocumentIdStop != null))
             {
                 e2i = this._tran.SelectTable<byte>(this._tableName, 1, 0);
                 e2i.ValuesLazyLoadingIsOn = false;
             }
+#endif
 
             var encrRow = this._tran.Select<byte, int>(this._tableName, 14);
             if (encrRow.Exists)
@@ -203,7 +214,9 @@ namespace DBreeze.TextSearch
             //}
 
 
+#if !DBREEZE_WABI_QUERY
             TextSearchHandler.WordInDocs wid = null;
+#endif
             int containsFound = 0;
             HashSet<string> startsWithEchoes = null;
 
@@ -220,6 +233,20 @@ namespace DBreeze.TextSearch
                         continue;
                     }
 
+#if DBREEZE_WABI_QUERY
+                    if (this.Encryption > 0 && this.Encryptor != null)
+                    {
+                        var row = this.tbWords.Select<byte[], byte[]>(this.Encryptor.TextEncrypt(wrd.Key));
+                        if (row.Exists)
+                            this.RealWords[wrd.Key] = TextSearchHandler.ReadWordReference(row.Value);
+                    }
+                    else
+                    {
+                        var row = this.tbWords.Select<string, byte[]>(wrd.Key);
+                        if (row.Exists)
+                            this.RealWords[wrd.Key] = TextSearchHandler.ReadWordReference(row.Value);
+                    }
+#else
                     byte[] rowVal = null;
                     if (this.Encryption > 0 && this.Encryptor != null)
                     {
@@ -244,6 +271,7 @@ namespace DBreeze.TextSearch
                         };
                         this.RealWords[wrd.Key] = wid;
                     }
+#endif
                 }
                 else
                 {
@@ -274,12 +302,16 @@ namespace DBreeze.TextSearch
                             if (this.RealWords.ContainsKey(dictKey))
                                 continue;
 
+#if DBREEZE_WABI_QUERY
+                            this.RealWords.Add(dictKey, TextSearchHandler.ReadWordReference(row1.Value));
+#else
                             wid = new TextSearchHandler.WordInDocs()
                             {
                                 BlockId = row1.Value.Substring(0, 4).To_UInt32_BigEndian(),
                                 NumberInBlock = row1.Value.Substring(4, 4).To_UInt32_BigEndian()
                             };
                             this.RealWords.Add(dictKey, wid);
+#endif
                         }
                     }
                     else
@@ -294,6 +326,9 @@ namespace DBreeze.TextSearch
                             if (this.RealWords.ContainsKey(row1.Key))
                                 continue;
 
+#if DBREEZE_WABI_QUERY
+                            this.RealWords.Add(row1.Key, TextSearchHandler.ReadWordReference(row1.Value));
+#else
                             wid = new TextSearchHandler.WordInDocs()
                             {
                                 BlockId = row1.Value.Substring(0, 4).To_UInt32_BigEndian(),
@@ -301,6 +336,7 @@ namespace DBreeze.TextSearch
                             };
 
                             this.RealWords.Add(row1.Key, wid);
+#endif
                         }
                     }
 
@@ -319,13 +355,22 @@ namespace DBreeze.TextSearch
 
             uint currentBlockId = 0;
             Dictionary<uint, byte[]> block = null;
+#if !DBREEZE_WABI_QUERY
             byte[] btBlock = null;
+#endif
 
             foreach (var wrd in this.RealWords.Where(r => !r.Value.Processed).OrderBy(r => r.Value.BlockId))
             {
                 if (currentBlockId != wrd.Value.BlockId)
                 {
                     currentBlockId = wrd.Value.BlockId;
+#if DBREEZE_WABI_QUERY
+                    block ??= new Dictionary<uint, byte[]>();
+                    TextSearchHandler.LoadBlock(this.tbBlocks, currentBlockId, null, block, out _);
+                }
+
+                wrd.Value.wahArray = TextSearchHandler.ReadBitmap(block, wrd.Value).GetUncompressedByteArray();
+#else
                     block = new Dictionary<uint, byte[]>();
                     btBlock = this.tbBlocks.Select<uint, byte[]>(wrd.Value.BlockId).Value;
                     btBlock = btBlock.Substring(4, btBlock.Substring(0, 4).To_Int32_BigEndian());
@@ -333,6 +378,7 @@ namespace DBreeze.TextSearch
                 }
 
                 wrd.Value.wahArray = new WABI(block[wrd.Value.NumberInBlock]).GetUncompressedByteArray();                
+#endif
                 wrd.Value.Processed = true;
             }
 

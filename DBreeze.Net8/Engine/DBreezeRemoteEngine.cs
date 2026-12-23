@@ -7,6 +7,7 @@ using System.Runtime.ExceptionServices;
 using System.Threading;
 
 using DBreeze.Transactions;
+using DBreeze.Exceptions;
 
 namespace DBreeze
 {
@@ -82,9 +83,14 @@ namespace DBreeze
             initializationException.Throw();
         }
 
-        internal override void EnsureInitialized()
+        internal override void EnsureInitialized(bool forTransaction = false)
         {
             Init();
+            // The field remains public for compatibility. A change cannot move
+            // an active transaction. Refuse the next one before registering it.
+            if (forTransaction && RemoteTransport != null && !ReferenceEquals(RemoteTransport, conf.RICommunicator))
+                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTION_GETTING_TRANSACTION_FAILED,
+                    new InvalidOperationException("RICommunicator changed. Restore the original transport or open a new DBreezeRemoteEngine."));
         }
 
 
@@ -94,7 +100,6 @@ namespace DBreeze
         /// <returns></returns>
         public new Transaction GetTransaction()
         {
-            Init();
             return base.GetTransaction();
         }
 
@@ -109,7 +114,6 @@ namespace DBreeze
         /// <returns>Returns transaction object</returns>
         public new Transaction GetTransaction(eTransactionTablesLockTypes tablesLockType, params string[] tables)
         {
-            Init();
             return base.GetTransaction(tablesLockType, tables);
         }
 

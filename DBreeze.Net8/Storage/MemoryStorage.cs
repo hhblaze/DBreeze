@@ -250,8 +250,17 @@ namespace DBreeze.Storage
             ArgumentOutOfRangeException.ThrowIfNegative(count);
             if (dataOffset > data.Length - count)
                 throw new ArgumentOutOfRangeException(nameof(dataOffset));
-            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            data.AsSpan(dataOffset, count).CopyTo(ReserveWrite(offset, count));
+        }
 
+        // Fill the complete span while holding the storage write lock. A later
+        // write can resize the backing array, so the caller must not retain it.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal Span<byte> ReserveWrite(int offset, int count)
+        {
+            CheckDisposed();
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
             long end = (long)offset + count;
             if (end > Array.MaxLength)
                 throw new ArgumentOutOfRangeException(nameof(count), "MemoryStorage capacity exceeds Array.MaxLength.");
@@ -261,7 +270,7 @@ namespace DBreeze.Storage
                 Resize(pe);
             if (pe > _ptrEnd)
                 _ptrEnd = pe;
-            data.AsSpan(dataOffset, count).CopyTo(_f.AsSpan(offset));
+            return _f.AsSpan(offset, count);
         }
 
         //}

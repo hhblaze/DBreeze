@@ -52,7 +52,10 @@ Made with C#</summary>
 		<file src="Deployment\bin\NET6_0\DBreeze.XML" target="lib\net6.0" />
 
 		<file src="Deployment\bin\NET8_0\DBreeze.dll" target="lib\net8.0" />
-		<file src="Deployment\bin\NET8_0\DBreeze.XML" target="lib\net8.0" />		
+		<file src="Deployment\bin\NET8_0\DBreeze.XML" target="lib\net8.0" />
+
+		<file src="Deployment\bin\NET11_0\DBreeze.dll" target="lib\net11.0" />
+		<file src="Deployment\bin\NET11_0\DBreeze.XML" target="lib\net11.0" />
 		
 		
 		<file src="Deployment\bin\NET35\DBreeze.dll" target="lib\net35" />

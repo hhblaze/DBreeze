@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="DefineConstants">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <DBreezeSourceRoot>..\DBreeze.Net8\</DBreezeSourceRoot>
+    <Version>1.144.2026.1223</Version>
+    <FileVersion>1.144.2026.1223</FileVersion>
+    <AssemblyVersion>1.144.2026.1223</AssemblyVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(DBreezeSourceRoot)**\*.cs"
+             Exclude="$(DBreezeSourceRoot)bin\**;$(DBreezeSourceRoot)obj\**"
+             Link="%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <Import Project="$(DBreezeSourceRoot)DBreeze.Modern.props" />
+
+  <!-- To specialize a file, remove its linked Compile item here and add the local .cs file. -->
+</Project>

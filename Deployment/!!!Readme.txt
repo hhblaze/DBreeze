@@ -1,10 +1,13 @@
-- fix path to MSBUILD in runV2_msbuild22.bat, if neccessary (in bin folder)
+- Install .NET 11 SDK alongside the existing Visual Studio 2022 and targeting packs.
+- The script builds the Debug Deployer first. Set DBREEZE_DOTNET to the full path of dotnet.exe for a non-default SDK location.
+- Check the path to MSBuild in bin\runV2_msbuild22.bat for the older targets. The net11.0 project uses dotnet msbuild.
+- NET11_0 is created on the first run. Verify both lib/net8.0 and lib/net11.0 inside the package before publishing.
 - !!!!!!! Set new Version in !!!DBreeze\Deployment\ChangeVersionAndbuild.bat (versions in projects and DLLs will be set autocatically) (https://dotnet.microsoft.com/en-us/download/visual-studio-sdks?cid=msbuild-developerpacks)
 - Start DBreeze\Deployment\!!!ChangeVersionAndbuild.bat   (.NET Framework 3.5 can be installed via Windows components, the others must be installed separately)
 - Wait until it makes the job done
 - Put manually on codeplex, github file DBreeze\Deployment\bin\DBreeze_1_077_2016_0829_ULTIMATE.zip
 - Fix version in Readme
-- Publish manually Nuget (https://www.nuget.org/packages/DBreeze/) file from DBreeze\Deployment\Nuget\Actual\DBreeze.actual.nupkg (it must be already correctly formed by deployer.exe)
+- Publish the reviewed package manually from DBreeze\Deployment\Nuget\DBreeze.<version>.nupkg.
 
 -Signing
     -In root folder must be file appveyor.yml when it appears it starts to recompile DBreeze on AppVeyor and then becomes visible in SignPath.io

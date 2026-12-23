@@ -8,7 +8,7 @@ using System.Collections.Generic;
 
 namespace DBreeze.LianaTrie.Iterations
 {
-    public class Forward
+    public partial class Forward
     {
         private readonly LTrieRootNode _root;
 
@@ -83,12 +83,6 @@ namespace DBreeze.LianaTrie.Iterations
             return null;
         }
 
-        private static void ValidateNonEmptyStartKey(byte[] key)
-        {
-            if (key.Length == 0)
-                throw new IndexOutOfRangeException();
-        }
-
         private LTrieRow ReadRow(LTrieKid kid, bool useCache)
         {
             LTrieRow row = new LTrieRow(_root);
@@ -107,10 +101,18 @@ namespace DBreeze.LianaTrie.Iterations
             }
             else
             {
+#if DBREEZE_BOUND_CONFIGURATION
+                row.Key = _root.Tree.Cache.ReadIteratorKey(useCache, kid.Ptr, row);
+#else
                 row.Key = _root.Tree.Cache.ReadKey(useCache, kid.Ptr);
+#endif
             }
 
+#if DBREEZE_BOUND_CONFIGURATION
+            row.InitializeLink(kid.Ptr);
+#else
             row.LinkToValue = kid.Ptr;
+#endif
             return row;
         }
 
@@ -128,14 +130,26 @@ namespace DBreeze.LianaTrie.Iterations
             return node.KidsInNode.GetKidsForward(startFrom).GetEnumerator();
         }
 
+        partial void OpenCompactNode(byte[] pointer, bool useCache, ref IEnumerator<LTrieKid> iterator);
+
+        private IEnumerator<LTrieKid> OpenForwardNode(byte[] pointer, byte value, bool useCache)
+        {
+            IEnumerator<LTrieKid> iterator = null;
+            OpenCompactNode(pointer, useCache, ref iterator);
+            if (iterator != null)
+                return iterator;
+
+            LTrieGenerationNode node = new LTrieGenerationNode(_root);
+            node.Pointer = pointer;
+            node.Value = value;
+            node.ReadSelf(useCache);
+            return node.KidsInNode.GetKidsForward().GetEnumerator();
+        }
+
         private IEnumerable<LTrieRow> IterateForwardCore(bool useCache)
         {
-            LTrieGenerationNode rootNode = new LTrieGenerationNode(_root);
-            rootNode.Pointer = _root.LinkToZeroNode;
-            rootNode.ReadSelf(useCache);
-
             Stack<IEnumerator<LTrieKid>> stack = new Stack<IEnumerator<LTrieKid>>();
-            stack.Push(rootNode.KidsInNode.GetKidsForward().GetEnumerator());
+            stack.Push(OpenForwardNode(_root.LinkToZeroNode, 0, useCache));
 
             try
             {
@@ -156,11 +170,7 @@ namespace DBreeze.LianaTrie.Iterations
                     }
                     else
                     {
-                        LTrieGenerationNode node = new LTrieGenerationNode(_root);
-                        node.Pointer = kid.Ptr;
-                        node.Value = (byte)kid.Val;
-                        node.ReadSelf(useCache);
-                        stack.Push(node.KidsInNode.GetKidsForward().GetEnumerator());
+                        stack.Push(OpenForwardNode(kid.Ptr, (byte)kid.Val, useCache));
                     }
                 }
             }
@@ -326,8 +336,13 @@ namespace DBreeze.LianaTrie.Iterations
             ulong remainingToSkip,
             bool useCache)
         {
-            // Preserve the historical delayed exception for an empty start key.
-            ValidateNonEmptyStartKey(initKey);
+#if DBREEZE_BOUND_CONFIGURATION
+            // A zero-length bound names the root value. Keep the delayed null check.
+            _ = initKey.Length;
+#else
+            if (initKey.Length == 0)
+                throw new IndexOutOfRangeException();
+#endif
 
             foreach (LTrieRow row in IterateForwardRangeCore(
                 initKey, true, inclStartKey, null, false, false, remainingToSkip, useCache))

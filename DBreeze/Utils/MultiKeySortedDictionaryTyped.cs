@@ -91,7 +91,11 @@ namespace DBreeze.Utils
         {
             _key = default(TKey);
 
+#if DBREEZE_MULTIKEY
+            _ = Impl;
+#else
             MultiKeyDictionary.CreateDeconstructDelegate(_key.Length, _key.GetType(), ref this.Impl);
+#endif
             //MKDHelper.CreateSerializeDelegate(_key.Length, _key.GetType(), this.serSeq);
         }
 
@@ -107,7 +111,11 @@ namespace DBreeze.Utils
         int dimension = -1;
 
         TKey _key;
+#if DBREEZE_MULTIKEY
+        private static Func<List<object>, TKey> Impl => MultiKeyPath<TKey>.Reader.Value;
+#else
         Func<List<object>, TKey> Impl = null;
+#endif
         /// <summary>
         /// Total count of elements in MKD
         /// </summary>
@@ -152,6 +160,18 @@ namespace DBreeze.Utils
         /// <param name="data"></param>
         public void Deserialize(byte[] data)
         {
+#if DBREEZE_MULTIKEY
+            var items = MultiKeyPath<TKey>.Decode<TValue>(data);
+            if (items == null) return;
+
+            // Do not publish even the first key until enumeration and Dispose succeed.
+            var replacement = new MultiKeySortedDictionary<TKey, TValue>();
+            foreach (var (key, value) in items)
+                replacement.Add(key, value);
+            d = replacement.d;
+            dimension = replacement.dimension;
+            Count = replacement.Count;
+#else
             this.Clear();
 
 
@@ -162,6 +182,7 @@ namespace DBreeze.Utils
             {
                 this.Add(el.Item1, el.Item2);
             }
+#endif
 
             ////foreach (var el in (IEnumerable<(TKey, TValue)>)MultiKeyDictionary.ByteArrayDeSerializator(data, typeof(IEnumerable<(TKey, TValue)>)))
             ////{
@@ -243,8 +264,15 @@ namespace DBreeze.Utils
                     }
                     else
                     {
+#if DBREEZE_MULTIKEY
+                        cd[skt] = MultiKeyPath<TKey>.Branch(keys, i + 1, tp, value, sorted: true);
+                        Count++;
+                        dimension = tp;
+                        return;
+#else
                         cd[skt] = new SortedDictionary<object, object>();
                         cd = (SortedDictionary<object, object>)cd[skt];
+#endif
                     }
                 }
                 else
@@ -363,7 +391,11 @@ namespace DBreeze.Utils
                     
                 }
             }
+#if DBREEZE_MULTIKEY
+            else if (keys.Length < dimension)
+#else
             else if (dimension > -1)
+#endif
             {
                 List<object> l = new List<object>();
 
@@ -555,11 +587,16 @@ namespace DBreeze.Utils
         /// <param name="keys"></param>
         public void Remove(params object[] keys)
         {
+#if DBREEZE_MULTIKEY
+            MultiKeyPath<TKey>.ValidateRemoval(keys);
+            if (dimension == -1) return;
+#else
             if (dimension == -1)
                 return;
 
             if (keys.Length > dimension)
                 throw new Exception("Key dimension is " + dimension);
+#endif
 
             //It is possible to have lower dimension for Remove
 

@@ -133,6 +133,12 @@ namespace DBreeze.HNSW
                 //System.Diagnostics.Debug.WriteLine($"[DBREEZE:] NodeCache.GetNode({nodeId}) - Loading from DB (BucketId={this._graph._bucket.BucketId})");
 
                 var dbnode = this._graph.Parameters.Storage.GetDBNode(this._graph._bucket.BucketId, nodeId);
+#if DBREEZE_VECTOR_CYCLES
+                // Never cache a different node under an address supplied by the index.
+                if (dbnode == null || dbnode.Id != nodeId)
+                    throw new System.IO.InvalidDataException(
+                        $"HNSW table '{_graph.Parameters.Storage.TableName}': missing or mismatched node {nodeId} in bucket {_graph._bucket.BucketId}.");
+#endif
 
                 node = this._graph.NewNode(dbnode.Id, dbnode.ExternalId, default(TItem), dbnode.MaxLevel, true);
                 node.Connections = dbnode.Connections;

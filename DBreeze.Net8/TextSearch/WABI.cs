@@ -19,7 +19,24 @@ namespace DBreeze.TextSearch
     {
 
         byte[] bt = null;
-        byte currentProtocol = 1;
+        const byte currentProtocol = 1;
+
+        // A missing value at a present slot is the historical empty bitmap.
+        // A nonempty value starts with the version and the compression flag.
+        internal static void ValidateStored(byte[] array)
+        {
+            ValidateHeader(array);
+            if (array != null && array.Length > 1 && array[1] == 1)
+                _ = new WABI(array);
+        }
+
+        private static void ValidateHeader(byte[] array)
+        {
+            if (array == null || array.Length == 0)
+                return;
+            if (array.Length < 2 || array[0] != currentProtocol || array[1] > 1)
+                throw new InvalidDataException("DBreeze.TextSearch: invalid or unsupported WABI header");
+        }
 
         /// <summary>
         /// 
@@ -37,11 +54,7 @@ namespace DBreeze.TextSearch
             if (array == null || array.Length == 0)
                 return;
 
-            if (array.Length < 2)
-                throw new InvalidDataException("DBreeze.TextSearch: invalid WABI payload");
-
-            //First byte is SByte showing by module(ABS) version of the protocol
-            //if <0 then compressed
+            ValidateHeader(array);
             int payloadLength = array.Length - 2;
             bt = new byte[payloadLength];
             if (payloadLength != 0)
@@ -755,6 +768,37 @@ namespace DBreeze.TextSearch
                     }
                 }
             }
+        }
+
+        internal static bool Matches(List<byte[]> words, int id)
+        {
+            int offset = id >> 3;
+            int mask = 1 << (id & 7);
+            foreach (byte[] bits in words)
+                if (bits == null || (uint)offset >= (uint)bits.Length || (bits[offset] & mask) == 0)
+                    return false;
+            return true;
+        }
+
+        // Probe at most one external key per four potential reads, capped
+        // to keep both the temporary list and time to first result bounded.
+        internal static int RangeProbeSize(List<byte[]> words, out int hits)
+        {
+            hits = 0;
+            if (!TryGetMinimumLength(words, out int count, out int length))
+                return 0;
+            const int maxProbe = 4096;
+            int offset = 0;
+            if (count == 1)
+            {
+                var chunks = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(words[0].AsSpan());
+                foreach (ulong chunk in chunks)
+                    hits += BitOperations.PopCount(chunk);
+                offset = chunks.Length * sizeof(ulong);
+            }
+            for (; offset < length; offset++)
+                hits += BitOperations.PopCount(IntersectByte(words, count, offset));
+            return hits < 32 ? 0 : Math.Min(maxProbe, hits / 4);
         }
 
         private static bool TryGetMinimumLength(List<byte[]> indexes, out int count, out int minLength)

@@ -176,6 +176,26 @@ namespace DBreeze.Exceptions
          throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_IS_TOO_LONG);  
          */
 
+#if DBREEZE_EXCEPTION_FACTORY
+        // A custom exception may throw while rendering its message. Keep the original cause.
+        private static string Describe(Exception cause)
+        {
+            try
+            {
+                return cause.ToString() ?? cause.GetType().FullName;
+            }
+            catch (Exception)
+            {
+                return cause.GetType().FullName;
+            }
+        }
+
+        internal static Exception CombineFailures(Exception primary, Exception cleanup)
+        {
+            return new Exception(Describe(primary) + " --> " + Describe(cleanup), primary);
+        }
+#endif
+
         /// <summary>
         /// Internal
         /// </summary>
@@ -187,6 +207,10 @@ namespace DBreeze.Exceptions
             switch (exceptionType)
             {
                 //General
+#if DBREEZE_EXCEPTION_FACTORY
+                case eDBreezeExceptions.GENERAL_EXCEPTION_DB_OPERABLE:
+                    return new DBreezeException(String.IsNullOrEmpty(message) ? "Database operation failed!" : message, innerException);
+#endif
                 case eDBreezeExceptions.GENERAL_EXCEPTION_DB_NOT_OPERABLE:
                     return new DBreezeException(String.Format("Database is not operable, please find out the problem and restart the engine! {0}",message), innerException);
                     
@@ -220,8 +244,13 @@ namespace DBreeze.Exceptions
   
                     
                 //LTrie
-                //case eDBreezeExceptions.TABLE_IS_NOT_OPEARABLE:
-                //    return new DBreezeException(String.Format("Table \"{0}\" is not operable!", message), innerException);
+#if DBREEZE_EXCEPTION_FACTORY
+                case eDBreezeExceptions.TABLE_IS_NOT_OPEARABLE:
+                    return new DBreezeException(String.IsNullOrEmpty(message)
+                        ? "Table is not operable!" : "Table \"" + message + "\" is not operable!", innerException);
+                case eDBreezeExceptions.KEYS_IN_TABLES_HAVE_DIFFERENT_SIZE:
+                    return new DBreezeException("Keys in tables have different sizes!", innerException);
+#endif
                 case eDBreezeExceptions.COMMIT_FAILED:
                     return new DBreezeException(String.Format("Table \"{0}\" commit failed!", message), innerException);     //ADD TABLE NAME!!!
                 case eDBreezeExceptions.TRANSACTIONAL_COMMIT_FAILED:
@@ -265,7 +294,13 @@ namespace DBreeze.Exceptions
                 case eDBreezeExceptions.TRANSACTION_IN_DEADLOCK:
                     return new DBreezeException(String.Format("Transaction is in a deadlock state and will be terminated. To avoid such case use Transaction.SynchronizeTables!"), innerException);
                 case eDBreezeExceptions.TRANSACTION_TABLE_WRITE_REGISTRATION_FAILED:
+#if DBREEZE_EXCEPTION_FACTORY
+                    const string registration = "Transaction registration table for Write failed!";
+                    return new DBreezeException(innerException == null
+                        ? registration : registration + " " + Describe(innerException), innerException);
+#else
                     return new DBreezeException(String.Format("Transaction registration table for Write failed! " + innerException.ToString()), innerException);
+#endif
                 case eDBreezeExceptions.TRANSACTION_GETTING_TRANSACTION_FAILED:
                     return new DBreezeException(String.Format("getting transaction failed!"), innerException);               
 
@@ -326,7 +361,11 @@ namespace DBreeze.Exceptions
             }
 
             //Fake
+#if DBREEZE_EXCEPTION_FACTORY
+            return new DBreezeException("Unknown mistake occured", innerException);
+#else
             return new DBreezeException("Unknown mistake occured");
+#endif
         }
 
     }

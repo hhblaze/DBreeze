@@ -4,6 +4,7 @@
 */
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
@@ -25,6 +26,8 @@ namespace DBreeze.Storage
 
         private readonly List<Segment> _segments = new List<Segment>();
         private int _writeOperations;
+        private const int MaxSnapshotPageSize = 64 * 1024;
+        private SnapshotPages _snapshotPages;
 
         internal int Count => _segments.Count;
         internal int WriteOperations => _writeOperations;
@@ -36,19 +39,80 @@ namespace DBreeze.Storage
             ArgumentNullException.ThrowIfNull(buffer);
             ArgumentOutOfRangeException.ThrowIfNegative(offset);
 
-            long end = checked(offset + buffer.Length);
-            _writeOperations = checked(_writeOperations + 1);
-            if (buffer.Length == 0)
-                return;
+            Add(new Segment
+            {
+                Offset = offset,
+                End = checked(offset + buffer.Length),
+                Buffer = buffer,
+                Length = buffer.Length
+            });
+        }
 
-            Segment incoming = new Segment
+        // Snapshot bytes from an application array before returning to its owner.
+        // Slices may share a page, so return pages only after clearing the whole set.
+        internal void AddSnapshot(long offset, byte[] buffer)
+        {
+            int length = buffer.Length;
+            if (length > MaxSnapshotPageSize)
+            {
+                Add(offset, (byte[])buffer.Clone());
+                return;
+            }
+
+            long end = checked(offset + length);
+            _segments.EnsureCapacity(_segments.Count + 2);
+            var (page, start) = (_snapshotPages ??= new SnapshotPages()).Copy(buffer);
+            Add(new Segment
             {
                 Offset = offset,
                 End = end,
-                Buffer = buffer,
-                BufferOffset = 0,
-                Length = buffer.Length
-            };
+                Buffer = page,
+                BufferOffset = start,
+                Length = length
+            });
+        }
+
+        private sealed class SnapshotPages
+        {
+            private readonly List<byte[]> _pages = new List<byte[]>();
+            private byte[] _page;
+            private int _used;
+
+            internal (byte[] Page, int Offset) Copy(byte[] data)
+            {
+                if (_page == null || data.Length > _page.Length - _used)
+                {
+                    _pages.EnsureCapacity(_pages.Count + 1);
+                    int size = Math.Clamp(data.Length * 16, 512, MaxSnapshotPageSize);
+                    _page = ArrayPool<byte>.Shared.Rent(size);
+                    _pages.Add(_page);
+                    _used = 0;
+                }
+
+                int offset = _used;
+                data.AsSpan().CopyTo(_page.AsSpan(offset, data.Length));
+                _used += data.Length;
+                return (_page, offset);
+            }
+
+            internal void Clear()
+            {
+                foreach (byte[] page in _pages)
+                    ArrayPool<byte>.Shared.Return(page, clearArray: true);
+                _pages.Clear();
+                _page = null;
+                _used = 0;
+            }
+        }
+
+        private void Add(Segment incoming)
+        {
+            _writeOperations = checked(_writeOperations + 1);
+            if (incoming.Length == 0)
+                return;
+
+            long offset = incoming.Offset;
+            long end = incoming.End;
             int segmentCount = _segments.Count;
             if (segmentCount == 0 || _segments[segmentCount - 1].End <= offset)
             {
@@ -134,6 +198,7 @@ namespace DBreeze.Storage
         {
             _segments.Clear();
             _writeOperations = 0;
+            _snapshotPages?.Clear();
         }
 
         private int LowerBound(long offset)

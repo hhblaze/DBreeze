@@ -14,7 +14,7 @@ namespace DBreeze.Storage.RemoteInstance
     /// <summary>
     /// ServerSide. Servs one local database.
     /// </summary>
-    public class RemoteTablesHandler:IDisposable
+    public partial class RemoteTablesHandler:IDisposable
     {
         readonly ReaderWriterLockSlim _sync = new ReaderWriterLockSlim();
         readonly Dictionary<ulong, RemoteTable> _t = new Dictionary<ulong, RemoteTable>();
@@ -89,7 +89,13 @@ namespace DBreeze.Storage.RemoteInstance
 
                 byte command = protocol[1];
                 if (command == 1)
-                    return OpenTable(protocol);
+                    return OpenTable(protocol, 0);
+#if DBREEZE_REMOTE_RECOVERY
+                if (command == RemoteRecoverySettings.Check)
+                    return CheckParticipant(protocol);
+                if (command == RemoteRecoverySettings.OpenExisting)
+                    return OpenTable(protocol, new TrieSettings().ROOT_SIZE);
+#endif
                 if (command < 2 || command > 12 || protocol.Length < 10)
                     return ErrorResponse();
 
@@ -174,18 +180,24 @@ namespace DBreeze.Storage.RemoteInstance
             return ErrorResponse();
         }
 
-        private byte[] OpenTable(byte[] protocol)
+        private bool TryReadTablePath(byte[] protocol, out string fileName)
         {
+            fileName = null;
             if (protocol.Length < 6)
-                return ErrorResponse();
+                return false;
 
             int tableNameLength = BitConverter.ToInt32(protocol, 2);
             if (tableNameLength < 0 || tableNameLength != protocol.Length - 6)
-                return ErrorResponse();
+                return false;
 
             string tableName = StrictUtf8.GetString(protocol, 6, tableNameLength);
+            return TryResolveTablePath(tableName, out fileName);
+        }
+
+        private byte[] OpenTable(byte[] protocol, int requiredRootSize)
+        {
             string fileName;
-            if (!TryResolveTablePath(tableName, out fileName))
+            if (!TryReadTablePath(protocol, out fileName))
                 return ErrorResponse();
 
             _sync.EnterWriteLock();
@@ -202,7 +214,7 @@ namespace DBreeze.Storage.RemoteInstance
                     if (tableId == UInt64.MaxValue)
                         return ErrorResponse();
                     id = ++tableId;
-                    table = new RemoteTable(fileName, id);
+                    table = new RemoteTable(fileName, id, requiredRootSize == 0);
                     _t.Add(id, table);
                     _tIds.Add(fileName, id);
                     _openCounts.Add(id, 0);
@@ -215,7 +227,7 @@ namespace DBreeze.Storage.RemoteInstance
 
                 try
                 {
-                    byte[] response = table.OpenRemoteTable();
+                    byte[] response = table.OpenRemoteTableCore(requiredRootSize);
                     _openCounts[id] = checked(_openCounts[id] + 1);
                     return response;
                 }

@@ -34,6 +34,25 @@ namespace DBreeze.Transactions
             }
         }
 
+        // A graph worker belongs to this synchronous vector operation. Public
+        // Select on that thread would deliberately use a committed snapshot.
+        // The writer's trie cursor is mutable: copy the value under the same
+        // gate for every worker, including the owner. Decode outside the gate.
+        internal byte[] ReadVectorValue(string tableName, byte[] key)
+        {
+            if (transactionWriteTables.TryGetValue(tableName, out var table) && table.TableIsModified)
+            {
+                lock (VectorTransactionSync)
+                {
+                    _transactionUnit.EnsureActive();
+                    var row = table.GetKey(ref key, null, false);
+                    return row.Exists ? row.Value : null;
+                }
+            }
+
+            return Select<byte[], byte[]>(tableName, key).Value;
+        }
+
         /// <summary>
         /// Setup vector layer bound to a table
         /// </summary>
@@ -52,7 +71,7 @@ namespace DBreeze.Transactions
             public int QuantityOfLogicalProcessorToCompute = 0;
 
             /// <summary>
-            /// <para>Vectors connections are grouped into buckets. Each bucket can hold up to BucketSize quantity (can be increased after inserts).</para>
+            /// <para>Positive threshold for assigning insert batches. A batch can exceed it. Reads use stored buckets regardless of the threshold.</para>
             /// <para>Each bucket is computed in parallel by CPU processors mentioned in QuantityOfLogicalProcessorToCompute</para>
             /// <para>Buckets are created automatically.</para>
             /// <para>Default is 100000</para>
@@ -76,8 +95,8 @@ namespace DBreeze.Transactions
 
             /// <summary>
             /// <para>TurboQuant quantization configuration.</para>
-            /// <para>Default (BitWidth=0): disabled, full precision, backward compatible.</para>
-            /// <para>Set BitWidth to 1..8 to enable TurboQuant quantization for memory-efficient vector storage.</para>
+            /// <para>Local float vectors only. Mode.None (default) or non-positive BitWidth disables quantization.</para>
+            /// <para>Supported BitWidth is 1..8 for MSE and 1..9 for InnerProduct (including the sign bit).</para>
             /// <para>Mode.MSE: Optimized for minimizing L2 reconstruction error. Use for general compression.</para>
             /// <para>Mode.InnerProduct: Unbiased inner product estimation via two-stage MSE+QJL. Use for KNN search.</para>
             /// </summary>
@@ -102,25 +121,30 @@ namespace DBreeze.Transactions
         /// <typeparam name="TVector"></typeparam>
         /// <param name="tableName"></param>
         /// <param name="vectorTableParameters"></param>
-        /// <returns></returns>
-        private SmallWorld<float[], float>.Composer InitVectorTranF<TVector>(string tableName, VectorTableParameters<float[]> vectorTableParameters = null)
+        /// <param name="access">Identifies the settings needed for this operation.</param>
+        private SmallWorld<float[], float>.Composer InitVectorTranF<TVector>(string tableName, VectorTableParameters<float[]> vectorTableParameters = null,
+            VectorTran.Access access = VectorTran.Access.Coordinates)
         {
             EnsureTransactionOwner();
             SmallWorld<float[], float>.Composer graph;
+            _vectorTransactionHandler?.EnsureUsable();
             lock (VectorTransactionSync)
             {
                 try
                 {
                     if (_vectorTransactionHandler == null)
                         _vectorTransactionHandler = new VectorTran(this);
-                    graph = _vectorTransactionHandler.InitForTableF<float[]>(tableName, vectorTableParameters);
+                    graph = _vectorTransactionHandler.InitForTableF<float[]>(tableName, vectorTableParameters, access);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not ArgumentException
+                    { ParamName: "BucketSize" or "TurboQuant" or "TurboQuant.Mode" or "TurboQuant.BitWidth" })
                 {
                     throw new Exception($"DBreeze. VectorLayer: Init of the table {tableName} has failed.", ex);
                 }
             }
 
+            if (access != VectorTran.Access.Metadata)
+                graph.ActivateCoordinates();
             return graph;
         }
 
@@ -130,25 +154,30 @@ namespace DBreeze.Transactions
         /// <typeparam name="TVector"></typeparam>
         /// <param name="tableName"></param>
         /// <param name="vectorTableParameters"></param>
-        /// <returns></returns>
-        private SmallWorld<double[], double>.Composer InitVectorTranD<TVector>(string tableName, VectorTableParameters<double[]> vectorTableParameters = null)
+        /// <param name="access">Identifies the settings needed for this operation.</param>
+        private SmallWorld<double[], double>.Composer InitVectorTranD<TVector>(string tableName, VectorTableParameters<double[]> vectorTableParameters = null,
+            VectorTran.Access access = VectorTran.Access.Coordinates)
         {
             EnsureTransactionOwner();
             SmallWorld<double[], double>.Composer graph;
+            _vectorTransactionHandler?.EnsureUsable();
             lock (VectorTransactionSync)
             {
                 try
                 {
                     if (_vectorTransactionHandler == null)
                         _vectorTransactionHandler = new VectorTran(this);
-                    graph = _vectorTransactionHandler.InitForTableD<double[]>(tableName, vectorTableParameters);
+                    graph = _vectorTransactionHandler.InitForTableD<double[]>(tableName, vectorTableParameters, access);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not ArgumentException
+                    { ParamName: "BucketSize" or "TurboQuant" or "TurboQuant.Mode" or "TurboQuant.BitWidth" })
                 {
                     throw new Exception($"DBreeze. VectorLayer: Init of the table {tableName} has failed.", ex);
                 }
             }
            
+            if (access != VectorTran.Access.Metadata)
+                graph.ActivateCoordinates();
             return graph;
         }
 
@@ -160,19 +189,20 @@ namespace DBreeze.Transactions
         /// <param name="vectorTableParameters"></param>
         /// <returns></returns>
         /// <exception cref="NotSupportedException"></exception>
+        /// <remarks>Both supported array types count the same nodes in this table.</remarks>
         public long VectorsCount<TVector>(string tableName, VectorTableParameters<TVector> vectorTableParameters = null, bool onlyDeletedCount=false)
         {
             if (typeof(TVector) == typeof(float[]))
             {
                 var parameters = (VectorTableParameters<float[]>)(object)vectorTableParameters;
-                var graph = InitVectorTranF<float[]>(tableName, parameters);                
-                return graph.Count(onlyDeletedCount);
+                var graph = InitVectorTranF<float[]>(tableName, parameters, VectorTran.Access.Metadata);
+                return graph.Metadata.Count(onlyDeletedCount);
             }
             else if (typeof(TVector) == typeof(double[]))
             {
                 var parameters = (VectorTableParameters<double[]>)(object)vectorTableParameters;
-                var graph = InitVectorTranD<double[]>(tableName, parameters);
-                return graph.Count(onlyDeletedCount);
+                var graph = InitVectorTranD<double[]>(tableName, parameters, VectorTran.Access.Metadata);
+                return graph.Metadata.Count(onlyDeletedCount);
             }
 
             throw new NotSupportedException($"DBreeze.Vectorlayer.VectorsCount: Type {typeof(TVector)} is not supported.");
@@ -243,10 +273,85 @@ namespace DBreeze.Transactions
         }
 
 
+        // A single external ID identifies one current vector, even across
+        // partitions. Keep the final occurrence in the caller's order.
+        private static IList<(long, T)> LastVectorsById<T>(IList<(long, T)> vectors)
+        {
+            var seen = new HashSet<long>(vectors.Count);
+            List<(long, T)> unique = null;
+            for (int i = vectors.Count - 1; i >= 0; i--)
+            {
+                var point = vectors[i];
+                if (seen.Add(point.Item1))
+                {
+                    unique?.Add(point);
+                }
+                else if (unique == null)
+                {
+                    // Only allocate a replacement list after an actual repeat.
+                    unique = new List<(long, T)>(vectors.Count - 1);
+                    for (int j = vectors.Count - 1; j > i; j--)
+                        unique.Add(vectors[j]);
+                }
+            }
+            if (unique == null) return vectors;
+            unique.Reverse();
+            return unique;
+        }
+
+        private void InsertVectors<T>(SmallWorld<T[], T>.Composer graph, IList<(long, T[])> vectors)
+            where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
+        {
+            if (vectors == null || vectors.Count == 0) return;
+
+            // AddItems removes existing IDs before building each partition.
+            // Check the whole request before touching the first ID or array.
+            int dimension = 0;
+            bool ascending = true, descending = true;
+            long previous = 0;
+            for (int i = 0; i < vectors.Count; i++)
+            {
+                var point = vectors[i];
+                if (i != 0)
+                {
+                    ascending &= point.Item1 > previous;
+                    descending &= point.Item1 < previous;
+                }
+                previous = point.Item1;
+                var coordinates = point.Item2;
+                if (coordinates == null)
+                    throw new ArgumentNullException(nameof(vectors), $"Vector at index {i} is null.");
+                if (i == 0) dimension = coordinates.Length;
+                if (dimension == 0 || coordinates.Length != dimension)
+                    throw new ArgumentException($"Inconsistent or empty vector at index {i}.", nameof(vectors));
+                if (!CosineDistance.AllFinite(coordinates))
+                    throw new ArgumentException($"Non-finite coordinate in vector at index {i}.", nameof(vectors));
+            }
+            // Strictly ordered IDs are already unique. Validate all arrays
+            // before discarding superseded points or normalizing any vector.
+            if (!ascending && !descending) vectors = LastVectorsById(vectors);
+            graph.BucketManager.CheckDimension(dimension);
+
+            var session = _vectorTransactionHandler;
+            session.RequiresRollback = true;
+            graph.AddItems(vectors, clearDistanceCache: true);
+            session.RequiresRollback = false;
+        }
+
+        private void RemoveVectors(IVectorMetadata graph, List<long> externalIds)
+        {
+            var session = _vectorTransactionHandler;
+            session.RequiresRollback = true;
+            graph.RemoveItems(externalIds);
+            graph.Flush();
+            session.RequiresRollback = false;
+        }
+
         /// <summary>
         /// 
         /// </summary>
         /// <param name="tableName"></param>
+        /// <remarks>Within one call, the last vector for each external ID wins. All coordinates must be finite and all inputs must have the same valid dimension.</remarks>
         /// <param name="vectors">(long ExternalId of the Vector, float[] vector itself - will be auto normalized)</param>
         /// <param name="vectorTableParameters"></param>
         /// <remarks>
@@ -255,8 +360,9 @@ namespace DBreeze.Transactions
         /// </remarks>
         public void VectorsInsert(string tableName, IList<(long, float[])> vectors, VectorTableParameters<float[]> vectorTableParameters = null)
         {
-            var graph = InitVectorTranF<float[]>(tableName, vectorTableParameters);
-            graph.AddItems(vectors, clearDistanceCache: true);
+            var graph = InitVectorTranF<float[]>(tableName, vectorTableParameters,
+                vectors != null && vectors.Count != 0 ? VectorTran.Access.Insert : VectorTran.Access.Metadata);
+            InsertVectors(graph, vectors);
 
         }
 
@@ -264,6 +370,7 @@ namespace DBreeze.Transactions
         /// 
         /// </summary>
         /// <param name="tableName"></param>
+        /// <remarks>Within one call, the last vector for each external ID wins. All coordinates must be finite and all inputs must have the same valid dimension.</remarks>
         /// <param name="vectors">(long ExternalId of the Vector, double[] vector itself - will be auto normalized)</param>
         /// <param name="vectorTableParameters"></param>
         /// <remarks>
@@ -272,8 +379,9 @@ namespace DBreeze.Transactions
         /// </remarks>
         public void VectorsInsert(string tableName, IList<(long, double[])> vectors, VectorTableParameters<double[]> vectorTableParameters = null)
         {
-            var graph = InitVectorTranD<double[]>(tableName, vectorTableParameters);
-            graph.AddItems(vectors, clearDistanceCache: true);
+            var graph = InitVectorTranD<double[]>(tableName, vectorTableParameters,
+                vectors != null && vectors.Count != 0 ? VectorTran.Access.Insert : VectorTran.Access.Metadata);
+            InsertVectors(graph, vectors);
         }
 
 
@@ -285,21 +393,20 @@ namespace DBreeze.Transactions
         /// <param name="externalIds"></param>
         /// <param name="vectorTableParameters"></param>
         /// <exception cref="NotSupportedException"></exception>
+        /// <remarks>Soft deletion uses the table's shared metadata and does not load coordinates.</remarks>
         public void VectorsRemove<TVector>(string tableName, List<long> externalIds, VectorTableParameters<TVector> vectorTableParameters = null)
         {
             if (typeof(TVector) == typeof(float[]))
             {
                 var parameters = (VectorTableParameters<float[]>)(object)vectorTableParameters;
-                var graph = InitVectorTranF<float[]>(tableName, parameters);
-                graph.RemoveItems(externalIds);
-                graph.Flush();
+                var graph = InitVectorTranF<float[]>(tableName, parameters, VectorTran.Access.Metadata);
+                RemoveVectors(graph.Metadata, externalIds);
             }
             else if (typeof(TVector) == typeof(double[]))
             {
                 var parameters = (VectorTableParameters<double[]>)(object)vectorTableParameters;
-                var graph = InitVectorTranD<double[]>(tableName, parameters);
-                graph.RemoveItems(externalIds);
-                graph.Flush();
+                var graph = InitVectorTranD<double[]>(tableName, parameters, VectorTran.Access.Metadata);
+                RemoveVectors(graph.Metadata, externalIds);
             }
             else
                 throw new NotSupportedException($"DBreeze.Vectorlayer.VectorsCount: Type {typeof(TVector)} is not supported.");
@@ -335,13 +442,19 @@ namespace DBreeze.Transactions
         /// 
         /// </summary>
         /// <param name="tableName"></param>
-        /// <param name="queryVector">find vectors in db closest to queryVector. queryVector will be auto-normalized</param>
+        /// <param name="queryVector">A nonempty vector of finite coordinates with the same dimension as the index. The query is normalized automatically.</param>
         /// <param name="quantity">finds 'quantity' closest vectors</param>
         /// <param name="vectorTableParameters"></param>
         /// <returns>Returns ExternalIDs of closest vectors to the queryVector and distance between them sorted ascending</returns>
         public IEnumerable<(long externalId, float distance)> VectorsSearchSimilar(string tableName, float[] queryVector, int quantity = 10, VectorTableParameters<float[]> vectorTableParameters = null, bool ignoreDeleted = true) //, HashSet<byte[]> excludingDocuments = null
         {
+            ArgumentNullException.ThrowIfNull(queryVector);
+            if (queryVector.Length == 0)
+                throw new ArgumentException("The query vector cannot be empty.", nameof(queryVector));
+            if (!CosineDistance.AllFinite(queryVector))
+                throw new ArgumentException("Query coordinates must be finite.", nameof(queryVector));
             var graph = InitVectorTranF<float[]>(tableName, vectorTableParameters);
+            var session = _vectorTransactionHandler;
             var r1 = graph.KNNSearch(queryVector, quantity, clearDistanceCache: true, ignoreDeleted: ignoreDeleted);
             try
             {
@@ -350,7 +463,13 @@ namespace DBreeze.Transactions
             }
             finally
             {
-                graph.Flush();
+                // Disposing an old iterator must not flush an abandoned graph.
+                if (session == _vectorTransactionHandler && !session.RequiresRollback)
+                {
+                    session.RequiresRollback = true;
+                    graph.Flush();
+                    session.RequiresRollback = false;
+                }
             }
         }
 
@@ -358,13 +477,19 @@ namespace DBreeze.Transactions
         /// 
         /// </summary>
         /// <param name="tableName"></param>
-        /// <param name="queryVector">find vectors in db closest to queryVector. queryVector will be auto-normalized</param>
+        /// <param name="queryVector">A nonempty vector of finite coordinates with the same dimension as the index. The query is normalized automatically.</param>
         /// <param name="quantity">finds 'quantity' closest vectors</param>
         /// <param name="vectorTableParameters"></param>
         /// <returns>Returns ExternalIDs of closest vectors to the queryVector and distance between them sorted ascending</returns>        
         public IEnumerable<(long externalId, double distance)> VectorsSearchSimilar(string tableName, double[] queryVector, int quantity = 10, VectorTableParameters<double[]> vectorTableParameters = null, bool ignoreDeleted = true) //, HashSet<byte[]> excludingDocuments = null
         {
+            ArgumentNullException.ThrowIfNull(queryVector);
+            if (queryVector.Length == 0)
+                throw new ArgumentException("The query vector cannot be empty.", nameof(queryVector));
+            if (!CosineDistance.AllFinite(queryVector))
+                throw new ArgumentException("Query coordinates must be finite.", nameof(queryVector));
             var graph = InitVectorTranD<double[]>(tableName, vectorTableParameters);
+            var session = _vectorTransactionHandler;
             var r1 = graph.KNNSearch(queryVector, quantity, clearDistanceCache: true, ignoreDeleted: ignoreDeleted);
             try
             {
@@ -373,7 +498,13 @@ namespace DBreeze.Transactions
             }
             finally
             {
-                graph.Flush();
+                // Disposing an old iterator must not flush an abandoned graph.
+                if (session == _vectorTransactionHandler && !session.RequiresRollback)
+                {
+                    session.RequiresRollback = true;
+                    graph.Flush();
+                    session.RequiresRollback = false;
+                }
             }
 
         }

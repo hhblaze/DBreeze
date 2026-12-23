@@ -25,9 +25,10 @@ namespace DBreeze.Transactions
     public partial class Transaction:IDisposable
     {
         /// <summary>
-        /// Managed threadId of the transaction
+        /// Creating thread id. Assigning this field does not transfer the transaction.
         /// </summary>
         public int ManagedThreadId = 0;
+        internal readonly int OwnerThreadId;
         internal TransactionUnit _transactionUnit = null;
         // The lifetime token also guards against repeated Dispose() calls.
         internal readonly TransactionReadLifetime ReadLifetime = new TransactionReadLifetime();
@@ -36,7 +37,7 @@ namespace DBreeze.Transactions
 
         /// <summary>
         /// DateTime.UtcNow.Ticks - time of transaction creation
-        /// Combination of ManagedThreadId and CreatedUdt, gives us unique transaction identifier
+        /// Used with the original thread id for diagnostics.
         /// </summary>
         public long CreatedUdt = DateTime.UtcNow.Ticks;
 
@@ -53,9 +54,13 @@ namespace DBreeze.Transactions
         /// <summary>
         /// Speeding up, space economy. Represents a mechanism helping to store entites into the memory, before insert or remove.
         /// Operations are flushed explicitly or by Commit (first removed, then inserted),
-        /// sorted by key ascending.
+        /// sorted by key ascending. Assigning a different sorter does not redirect transaction operations.
         /// </summary>
-        public RandomKeySorter RandomKeySorter = new RandomKeySorter();
+        public RandomKeySorter RandomKeySorter;
+
+        // Keep the public fields for existing clients. A field assignment cannot
+        // change the registered owner or redirect this transaction's queued work.
+        private readonly RandomKeySorter _ownedSorter;
                 
 
         /// <summary>
@@ -68,31 +73,13 @@ namespace DBreeze.Transactions
         internal Transaction(int transactionType, TransactionUnit transactionUnit, eTransactionTablesLockTypes lockType, params string[] tables)
         {
             _transactionType = transactionType;
-#if NET35 || NETr40
-            ManagedThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
-#else
-            ManagedThreadId = Environment.CurrentManagedThreadId;
-            //ManagedThreadId = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this); 
-
-#endif
+            OwnerThreadId = Environment.CurrentManagedThreadId;
+            ManagedThreadId = OwnerThreadId;
             _transactionUnit = transactionUnit;
+            RandomKeySorter = _ownedSorter = new RandomKeySorter { _t = this };
 
-            switch(transactionType)
-            {
-                case 0:
-                    break;
-                case 1:
-                    while (true)
-                    {
-                        if (_transactionUnit.TransactionsCoordinator.GetSchema.Engine._transactionTablesLocker.AddSession(lockType, tables))
-                            break;
-
-                    }
-                    break;
-            }
-
-            this.RandomKeySorter._t = this;
-           
+            if (transactionType == 1)
+                _transactionUnit.TransactionsCoordinator.GetSchema.Engine._transactionTablesLocker.AddSession(lockType, tables);
         }
 
         /// <summary>
@@ -106,7 +93,8 @@ namespace DBreeze.Transactions
 #else
             int currentThreadId = Environment.CurrentManagedThreadId;
 #endif
-            if (currentThreadId != ManagedThreadId)
+            _transactionUnit.EnsureActive();
+            if (currentThreadId != OwnerThreadId)
                 throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTION_CANBEUSED_FROM_ONE_THREAD);
         }
 
@@ -115,7 +103,7 @@ namespace DBreeze.Transactions
         /// </summary>
         public void Dispose()
         {
-            lock (ReadLifetime)
+            lock (sync_openTable)
             {
                 if (disposed)
                     return;
@@ -127,35 +115,18 @@ namespace DBreeze.Transactions
 
             try
             {
-                this._transactionUnit.TransactionsCoordinator.UnregisterTransaction(this.ManagedThreadId);
+                this._transactionUnit.TransactionsCoordinator.UnregisterTransaction(_transactionUnit);
             }
             catch (Exception ex)
             {
                 firstException = ex;
             }
 
-            RandomKeySorter.Reset();
+            _ownedSorter.Reset();
             transactionWriteTables.Clear();
             transactionReadTables.Clear();
             _lastReadTableName = null;
             _lastReadTable = null;
-
-            try
-            {
-                this._transactionUnit.TransactionsCoordinator.GetSchema.CloseTables(_openTable);
-            }
-            catch (Exception ex)
-            {
-                if (firstException == null)
-                    firstException = ex;
-            }
-            finally
-            {
-                lock (sync_openTable)
-                {
-                    _openTable.Clear();
-                }
-            }
 
             // Locked transactions may legally be disposed by a finally block running on a
             // different thread. Release the session by its stored owner id, not by current id.
@@ -163,7 +134,7 @@ namespace DBreeze.Transactions
             {
                 try
                 {
-                    _transactionUnit.TransactionsCoordinator.GetSchema.Engine._transactionTablesLocker.RemoveSession(ManagedThreadId);
+                    _transactionUnit.TransactionsCoordinator.GetSchema.Engine._transactionTablesLocker.RemoveSession(OwnerThreadId);
                 }
                 catch (Exception ex)
                 {
@@ -219,7 +190,7 @@ namespace DBreeze.Transactions
                 correctedPatterns.Add(DbUserTables.UserTablePatternIsOk(tnp));
             }
 
-            this._transactionUnit.TransactionsCoordinator.RegisterWriteTablesForTransaction(this.ManagedThreadId, correctedPatterns,true);
+            this._transactionUnit.TransactionsCoordinator.RegisterWriteTablesForTransaction(_transactionUnit, correctedPatterns,true);
         }
 
         /// <summary>
@@ -235,7 +206,8 @@ namespace DBreeze.Transactions
         /// <param name="tablesNamesPatterns"></param>
         public void SynchronizeTables(params string[] tablesNamesPatterns)
         {
-            this.SynchronizeTables(tablesNamesPatterns.Select(r => r).ToList());
+            ArgumentNullException.ThrowIfNull(tablesNamesPatterns, "source");
+            SynchronizeTables((IList<string>)tablesNamesPatterns);
         }
 
         private void CheckIfTransactionHasTablesRegisteredForWrite(IList<string> tablesNames)
@@ -258,32 +230,42 @@ namespace DBreeze.Transactions
 
 
         #region "Get Table Counter"
-        //To achieve effect of correct table close We have extra dictionary where we calculate how many times
-        //table was exclusively open for read and write using GetTable from Schema
-        Dictionary<string, ulong?> _openTable = new Dictionary<string, ulong?>();
-        object sync_openTable = new object();
+        // Keys are the exact schema keys used for acquisition, including the prefix.
+        private Dictionary<string, ulong> _openTable = new();
+        private readonly object sync_openTable = new();
 
-        /// <summary>
-        /// This must be called only if we use not cached opening
-        /// </summary>
-        private void AddOpenTable(string tableName)
+        // The coordinator calls this once, after rollback has unwound. A late
+        // Dispose must not decrement a subsequent owner's usage of the same name.
+        internal void ReleaseOpenTables()
+        {
+            Dictionary<string, ulong> acquired;
+            lock (sync_openTable)
+            {
+                acquired = _openTable;
+                _openTable = null;
+            }
+            if (acquired.Count != 0)
+                _transactionUnit.TransactionsCoordinator.GetSchema.CloseTables(acquired);
+        }
+
+        internal void AddOpenTable(string schemaKey)
         {
             lock (sync_openTable)
             {
-                ulong? cnt = null;
-                _openTable.TryGetValue(tableName, out cnt);
-
-                if (cnt == null)
+                if (!disposed && _openTable != null)
                 {
-                    _openTable.Add(tableName, 1);
-                    //System.Diagnostics.Debug.WriteLine("OTN " + tableName);
-                }
-                else
-                {
-                    _openTable[tableName] = cnt + 1;
-                    //System.Diagnostics.Debug.WriteLine("OT " + tableName + "  cnt:" + (cnt + 1));
+                    ref ulong count = ref System.Runtime.InteropServices.CollectionsMarshal
+                        .GetValueRefOrAddDefault(_openTable, schemaKey, out _);
+                    count++;
+                    return;
                 }
             }
+
+            // A cross-thread reader acquired a handle while the transaction was ending.
+            // Release just that acquisition outside the transaction lock.
+            _transactionUnit.TransactionsCoordinator.GetSchema.CloseTables(
+                new Dictionary<string, ulong> { [schemaKey] = 1 });
+            throw new ObjectDisposedException(nameof(Transaction));
         }
 
         #endregion
@@ -304,20 +286,21 @@ namespace DBreeze.Transactions
         internal LTrie GetWriteTableFromBuffer(string tableName)
         {
             EnsureTransactionOwner();
+            return GetWriteTableForCurrentOwner(tableName);
+        }
 
+        private LTrie GetWriteTableForCurrentOwner(string tableName)
+        {
             LTrie table = null;
 
             transactionWriteTables.TryGetValue(tableName, out table);
 
             if (table == null)
             {
-                table = this._transactionUnit.TransactionsCoordinator.GetTable_WRITE(tableName, this.ManagedThreadId);
+                table = this._transactionUnit.TransactionsCoordinator.GetTable_WRITE(tableName, _transactionUnit);
                 
                 if (table == null)
                     throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.DB_IS_NOT_OPERABLE, this._transactionUnit.TransactionsCoordinator.GetSchema.Engine.DBisOperableReason,new Exception());
-
-                //Adding to Open Table Counter
-                AddOpenTable(tableName);
 
                 transactionWriteTables.Add(tableName, table);
 
@@ -484,35 +467,21 @@ namespace DBreeze.Transactions
         /// <param name="AsForRead"></param>
         /// <returns></returns>
         private LTrie GetReadTableFromBuffer(string tableName, out ITrieRootNode root, bool AsForRead)
+            => GetReadTableFromBuffer(tableName, out root, AsForRead, false, out _);
+
+        private LTrie GetReadTableFromBuffer(string tableName, out ITrieRootNode root, bool AsForRead,
+            bool pointLookup, out bool writerPoint)
         {
-            //Can be changed on interface ITrie by necessity.
-
-            //In discussion, if we need to compare threadsIds, normally transaction can be used only from one thread, but it will be checked
-            //by GetTable_READ. In case if we take table from cache, may be it's not necessary to check.
-            //if (System.Threading.Thread.CurrentThread.ManagedThreadId != transactionThreadId)
-            //{
-            //    this.UnregisterTransaction(transactionThreadId);
-
-            //    throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.TRANSACTION_CANBEUSED_FROM_ONE_THREAD);
-            //}
-
-            LTrie table = null;
-            Rtbe rtbe = null;
-            long dtTableFixed = 0;
+            _transactionUnit.EnsureActive();
+            writerPoint = false;
             root = null;
+            LTrie table;
+            Rtbe rtbe;
+            long dtTableFixed;
 
-            //Parallel read queries inside of one transaction, to use in TPL in manner Task.WaitAll(Task.Run(() => tran.Select...,Task.Run(() => tran.Select...,...);
-            //all reads become automatically with AsForRead flag
-            bool ignoreThreadIdCheck = false;
-#if NET35 || NETr40
-            if (System.Threading.Thread.CurrentThread.ManagedThreadId != this.ManagedThreadId)
-#else            
-            if (Environment.CurrentManagedThreadId != this.ManagedThreadId)
-#endif           
-            {
-                ignoreThreadIdCheck = true;
-                AsForRead = true;
-            }
+            // Readers on other threads always get their own root and never
+            // use or update the creating thread's table cache.
+            bool ignoreThreadIdCheck = Environment.CurrentManagedThreadId != OwnerThreadId;
 
             //READ VISIBILITY SCOPE MODIFIER
             //When we don't want to reuse cached READ_TABLE, but create the new one 
@@ -520,13 +489,10 @@ namespace DBreeze.Transactions
             //May be switched on before call Select...,AsReadVisibilityScope = true, then can be switched back
             if (ignoreThreadIdCheck || (ReadVisibilityScopeModifier_GenerateNewTableForRead && AsForRead))
             {
-                table = this._transactionUnit.TransactionsCoordinator.GetTable_READ(tableName, this.ManagedThreadId, ignoreThreadIdCheck: ignoreThreadIdCheck);
+                table = this._transactionUnit.TransactionsCoordinator.GetTable_READ(tableName, _transactionUnit, ignoreThreadIdCheck: ignoreThreadIdCheck);
 
                 if (table == null)
                     return null;    //returns null (may be table doesn't exist it's ok for READ FUNCs)
-
-                //Adding to Open Table Counter
-                AddOpenTable(tableName);
 
                 //if ReadVisibilityScopeModifier_DirtyRead true, will return also not committed changes
                 if (!ReadVisibilityScopeModifier_DirtyRead)
@@ -538,40 +504,32 @@ namespace DBreeze.Transactions
             }
             //////////////////////////////////////////////////////////////////////////// END READ VISIBILITY SCOPE MODIFIER            
 
-            bool ownerThread = Environment.CurrentManagedThreadId == this.ManagedThreadId;
-            if (ownerThread && _lastReadTable != null &&
+            bool hit = _lastReadTable != null &&
                 (ReferenceEquals(_lastReadTableName, tableName) ||
-                 String.Equals(_lastReadTableName, tableName, StringComparison.Ordinal)))
+                 String.Equals(_lastReadTableName, tableName, StringComparison.Ordinal));
+            if (hit)
             {
                 rtbe = _lastReadTable;
                 DBreeze.Storage.CommittedReadDiagnostics.TransactionFastHit();
             }
             else
             {
-                if (ownerThread)
-                    DBreeze.Storage.CommittedReadDiagnostics.TransactionFastMiss();
+                DBreeze.Storage.CommittedReadDiagnostics.TransactionFastMiss();
                 transactionReadTables.TryGetValue(tableName, out rtbe);
             }
 
             if (rtbe == null)
             {
-                table = this._transactionUnit.TransactionsCoordinator.GetTable_READ(tableName, this.ManagedThreadId);
+                table = this._transactionUnit.TransactionsCoordinator.GetTable_READ(tableName, _transactionUnit);
 
                 if (table == null)
                     return null;    //returns null (may be table doesn't exist it's ok for READ FUNCs)
 
-                //Adding to Open Table Counter
-                AddOpenTable(tableName);
-
-                //Checking READ_SYNCHRO
-                if (IsTableReservedForWrite(tableName))
+                if (!AsForRead && IsTableReservedForWrite(tableName))
                 {
-                    if (!AsForRead)
-                    {
-                        //YES, we want to read from writeRoot, so transaction who is writing will fetch always changed data
-                        //root stays null and will be handeld by LTrie
+                    if (!pointLookup || !table.CanUseCommittedPointLookup)
                         return table;
-                    }
+                    writerPoint = true;
                 }
 
                 //NO, we want to read, getting new read node, remembering when table was fixed (Committed or Rollbacked)
@@ -579,11 +537,8 @@ namespace DBreeze.Transactions
 
                 rtbe = new Rtbe() { Ltrie = table, dtTableFixed = dtTableFixed, ReadRoot = root };
                 transactionReadTables.Add(tableName, rtbe);
-                if (ownerThread)
-                {
-                    _lastReadTableName = tableName;
-                    _lastReadTable = rtbe;
-                }
+                _lastReadTableName = tableName;
+                _lastReadTable = rtbe;
 
                 return table;
             }
@@ -591,19 +546,12 @@ namespace DBreeze.Transactions
             {
                 //Table was found in the cache
 
-                //Checking READ_SYNCHRO
-                if (IsTableReservedForWrite(tableName))
+                if (!AsForRead && IsTableReservedForWrite(tableName))
                 {
-                    if (!AsForRead)
-                    {
-                        //YES, we want to read from writeRoot, so transaction who is writing will fetch always changed data
-                        //root stays null and will be handeld by LTrie
+                    if (!pointLookup || !rtbe.Ltrie.CanUseCommittedPointLookup)
                         return rtbe.Ltrie;
-                        //return table;
-                    }
+                    writerPoint = true;
                 }
-
-                //NO, we want to read, getting new read node
 
                 //Checking rtbe modification date
                 if (rtbe.dtTableFixed != rtbe.Ltrie.DtTableFixed)
@@ -629,7 +577,8 @@ namespace DBreeze.Transactions
                     root = rtbe.ReadRoot;                   
                 }
 
-                if (ownerThread)
+                // A cache hit already points at this entry, even after a root refresh.
+                if (!hit)
                 {
                     _lastReadTableName = tableName;
                     _lastReadTable = rtbe;
@@ -649,7 +598,7 @@ namespace DBreeze.Transactions
         public void Commit()
         {
             EnsureTransactionOwner();
-            RandomKeySorter.Flush();
+            _ownedSorter.Flush();
             
 
             //Vector HNSW layer is forced to be flushed
@@ -658,12 +607,22 @@ namespace DBreeze.Transactions
                 _vectorTransactionHandler.BeforeComit();
 #endif
 
-            TextSearchHandlerCommit();
+            tsh?.BeforeCommit();
 
-            this._transactionUnit.TransactionsCoordinator.Commit(this.ManagedThreadId);
+            this._transactionUnit.TransactionsCoordinator.Commit(_transactionUnit);
 
-            TextSearchHandlerAfterCommit();
+            tsh?.AfterCommit();
 
+        }
+
+        internal void DiscardRolledBackIndexes()
+        {
+            // The roots were restored. Neither pending work nor cached graph
+            // objects (including entry points) belong to the restored tables.
+            tsh = null;
+#if NET6FUNC || NET472
+            _vectorTransactionHandler = null;
+#endif
         }
 
         /// <summary>
@@ -674,11 +633,12 @@ namespace DBreeze.Transactions
             EnsureTransactionOwner();
             try
             {
-                this._transactionUnit.TransactionsCoordinator.Rollback(this.ManagedThreadId);
+                this._transactionUnit.TransactionsCoordinator.Rollback(_transactionUnit);
             }
             finally
             {
-                RandomKeySorter.Reset();
+                DiscardRolledBackIndexes();
+                _ownedSorter.Reset();
             }
         }
         #endregion
@@ -686,7 +646,7 @@ namespace DBreeze.Transactions
         #region "Table Add Remove RenameKey"
 
         /// <summary>
-        /// Syntax-sugar for  this.RandomKeySorter.Remove(tableName, key, value);
+        /// Queue a removal in the original sorter owned by this transaction.
         /// 
         /// Speeding up, space economy. Represents a mechanism helping to store entites into the memory, before insert or remove.
         /// Operations are flushed explicitly or by Commit (first removed, then inserted),
@@ -699,7 +659,7 @@ namespace DBreeze.Transactions
         /// <param name="value"></param>
         public void RemoveRandomKeySorter<TKey>(string tableName, TKey key)
         {
-            this.RandomKeySorter.Remove(tableName, key);
+            _ownedSorter.Remove(tableName, key);
         }
 
         /// <summary>
@@ -829,6 +789,10 @@ namespace DBreeze.Transactions
         {
             WasChanged = false;
             ptrToNewKey = null;
+            // Reject invalid arguments before reserving or creating a table.
+            if (oldKey is null || newKey is null)
+                ThrowNullWriteKey();
+
             LTrie table = GetWriteTableFromBuffer(tableName);
 
             byte[] btOldKey = DataTypesConvertor.ConvertKey<TKey>(oldKey);
@@ -837,6 +801,18 @@ namespace DBreeze.Transactions
             table.ChangeKey(ref btOldKey, ref btNewKey, out ptrToNewKey, out WasChanged);
         }
 
+        private void ThrowNullWriteKey()
+        {
+            EnsureTransactionOwner();
+            throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_CANT_BE_NULL);
+        }
+
+        private LTrie GetDataBlockWriteTable(string tableName, byte[] initialPointer)
+        {
+            EnsureTransactionOwner();
+            LTrieWriteCache.ValidateBlockPointerSize(initialPointer);
+            return GetWriteTableForCurrentOwner(tableName);
+        }
 
         /// <summary>
         /// Insert a dynamic size data block in the table storage, returns 16 bytes length identifier
@@ -855,7 +831,7 @@ namespace DBreeze.Transactions
         /// </returns>
         public byte[] InsertDataBlock(string tableName, byte[] initialPointer, byte[] data)
         {
-            LTrie table = GetWriteTableFromBuffer(tableName);
+            LTrie table = GetDataBlockWriteTable(tableName, initialPointer);
 
             return table.InsertDataBlock(ref initialPointer, ref data);
         }
@@ -872,13 +848,13 @@ namespace DBreeze.Transactions
         public byte[] InsertDataBlockWithFixedAddress<TValue>(string tableName, byte[] initialPointer, TValue data)
         {
             byte[] refToDataBlock = null;
-            LTrie table = GetWriteTableFromBuffer(tableName);
+            LTrie table = GetDataBlockWriteTable(tableName, initialPointer);
             bool state = table.OverWriteIsAllowed;
             byte[] dt = null;           
             
             dt = DataTypesConvertor.ConvertValue<TValue>(data);
 
-            if (initialPointer == null)
+            if (initialPointer._IfDynamicDataPointerIsEmpty())
             {
                 refToDataBlock = table.InsertDataBlock(ref initialPointer, ref dt);
                 refToDataBlock = table.InsertDataBlock(ref initialPointer, ref refToDataBlock);              
@@ -886,7 +862,11 @@ namespace DBreeze.Transactions
             }
             else
             {
+                if (System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(initialPointer.AsSpan(12)) != 16)
+                    throw new ArgumentException("A fixed address must reference a 16-byte descriptor.", nameof(initialPointer));
                 refToDataBlock = this.SelectDataBlock(tableName, initialPointer);
+                if (refToDataBlock is not { Length: 16 })
+                    throw new InvalidOperationException("The fixed block descriptor is incomplete.");
 
                 refToDataBlock = table.InsertDataBlock(ref refToDataBlock, ref dt);
 
@@ -940,7 +920,7 @@ namespace DBreeze.Transactions
 
 
         /// <summary>
-        /// Syntax-sugar for  this.RandomKeySorter.Insert(tableName, key, value);
+        /// Queue an insert in the original sorter owned by this transaction.
         /// 
         /// Speeding up, space economy. Represents a mechanism helping to store entites into the memory, before insert or remove.
         /// Operations are flushed explicitly or by Commit (first removed, then inserted),
@@ -953,7 +933,7 @@ namespace DBreeze.Transactions
         /// <param name="value"></param>
         public void InsertRandomKeySorter<TKey, TValue>(string tableName, TKey key, TValue value)
         {
-            this.RandomKeySorter.Insert(tableName, key, value);
+            _ownedSorter.Insert(tableName, key, value);
         }
 
 
@@ -970,58 +950,67 @@ namespace DBreeze.Transactions
         /// <returns></returns>
         public TIdentity ObjectGetNewIdentity<TIdentity>(string tableName, byte[] addressOfIdentity = null, uint seed = 1)
         {
+            EnsureTransactionOwner();
+            Type td = typeof(TIdentity);
+            int width = td == typeof(long) || td == typeof(ulong) ? 8
+                : td == typeof(int) || td == typeof(uint) ? 4
+                : td == typeof(short) || td == typeof(ushort) ? 2 : 0;
+            if (width == 0)
+                throw new Exception("DBreeze.Transaction.ObjectGetNewIdentity: not acceptable identity type. (Only (long,ulong,int,uint,short,ushort))");
+
             if (seed < 1)
                 seed = 1;
 
-            LTrie table = GetWriteTableFromBuffer(tableName); //Reserving table for write
-
+            GetWriteTableForCurrentOwner(tableName);
             addressOfIdentity = addressOfIdentity ?? new byte[] { 0 };
 
-            Type td = typeof(TIdentity);
-
-            byte[] btcnt = this.RandomKeySorter.TryGetValueByKey(tableName, addressOfIdentity);
+            byte[] btcnt = _ownedSorter.TryGetValueByKey(tableName, addressOfIdentity);
 
             if (btcnt == null)
                 btcnt = this.Select<byte[], byte[]>(tableName, addressOfIdentity).Value;
 
-            if (td == DataTypesConvertor.TYPE_LONG)
+            // The same address may already contain an uncommitted counter. A
+            // narrower decoder would silently turn its prefix into a different ID.
+            if (btcnt != null && btcnt.Length != width)
+                throw new InvalidOperationException(
+                    $"Identity in table '{tableName}' has {btcnt.Length} bytes. {td.Name} requires {width}.");
+
+            if (td == typeof(long))
             {
                 var ci = (btcnt == null) ? (long)seed : btcnt.To_Int64_BigEndian() + (long)seed;
-                this.RandomKeySorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
+                _ownedSorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
                 return (TIdentity)((object)ci);
             }
-            else if (td == DataTypesConvertor.TYPE_INT)
+            else if (td == typeof(int))
             {
                 var ci = (btcnt == null) ? (int)seed : btcnt.To_Int32_BigEndian() + (int)seed;
-                this.RandomKeySorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
+                _ownedSorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
                 return (TIdentity)((object)ci);
             }
-            else if (td == DataTypesConvertor.TYPE_ULONG)
+            else if (td == typeof(ulong))
             {
                 var ci = (btcnt == null) ? (ulong)seed : btcnt.To_UInt64_BigEndian() + (ulong)seed;
-                this.RandomKeySorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
+                _ownedSorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
                 return (TIdentity)((object)ci);
             }
-            else if (td == DataTypesConvertor.TYPE_UINT)
+            else if (td == typeof(uint))
             {
                 var ci = (btcnt == null) ? (uint)seed : btcnt.To_UInt32_BigEndian() + (uint)seed;
-                this.RandomKeySorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
+                _ownedSorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
                 return (TIdentity)((object)ci);
             }
-            else if (td == DataTypesConvertor.TYPE_SHORT)
+            else if (td == typeof(short))
             {
                 var ci = (short)((btcnt == null) ? (short)seed : (btcnt.To_Int16_BigEndian() + (short)seed));
-                this.RandomKeySorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
+                _ownedSorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
                 return (TIdentity)((object)ci);
             }
-            else if (td == DataTypesConvertor.TYPE_USHORT)
+            else // ushort
             {
                 var ci = (ushort)((btcnt == null) ? (ushort)seed : (btcnt.To_UInt16_BigEndian() + (ushort)seed));
-                this.RandomKeySorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
+                _ownedSorter.Insert<byte[], byte[]>(tableName, addressOfIdentity, ci.ToBytes());
                 return (TIdentity)((object)ci);
             }
-            else
-                throw new Exception("DBreeze.Transaction.ObjectGetNewIdentity: not acceptable identity type. (Only (long,ulong,int,uint,short,ushort))");
         }
 
         /// <summary>
@@ -1035,253 +1024,191 @@ namespace DBreeze.Transactions
         /// <returns></returns>
         public DBreeze.Objects.DBreezeObjectInsertResult<TObject> ObjectInsert<TObject>(string tableName, DBreeze.Objects.DBreezeObject<TObject> toInsert, bool speedUpdate = false)
         {
-           
-            DBreeze.Objects.DBreezeObjectInsertResult<TObject> res = new Objects.DBreezeObjectInsertResult<TObject>();
-
-            if (toInsert == null || toInsert.Indexes == null || toInsert.Indexes.Count < 1)
+            EnsureTransactionOwner();
+            var indexes = toInsert?.Indexes;
+            if (indexes == null || indexes.Count == 0)
                 throw new Exception("DBreeze.Transaction.InsertObject: indexes are not supplied");
 
-            DBreeze.Objects.DBreezeIndex primary = null;
+            var fields = PrepareObjectIndexes(indexes, out byte[] lookup);
+            fields[0] = DataTypesConvertor.ConvertValue<TObject>(toInsert.Entity);
+            var result = new Objects.DBreezeObjectInsertResult<TObject>();
+            var table = GetWriteTableForCurrentOwner(tableName);
 
-            //Newly supplied indexes, their count may not correspond to the stored indexes
-            Dictionary<byte, byte[]> nidx = new Dictionary<byte, byte[]>();
-            foreach (var idx in toInsert.Indexes.OrderByDescending(r=>r.PrimaryIndex).ThenByDescending(r=>r.AddPrimaryToTheEnd))
+            // NewEntity promises a new disk key. A repeat in this batch must
+            // still displace the earlier pending entry, including its indexes.
+            byte[] previous;
+            if (toInsert.NewEntity)
+                _ownedSorter.TryGetPendingValue(tableName, lookup, out previous);
+            else
+                previous = toInsert.ptrToExisingEntity ?? ObjectAddress(tableName, table, lookup);
+
+            List<byte[]> remove = null;
+            List<byte[]> add = null;
+            bool relocate = speedUpdate || toInsert.NewEntity || previous == null;
+            byte[] oldBytes = null;
+            if (previous != null)
             {
-                if (idx.PrimaryIndex)
+                var old = ReadObjectFields(table, previous, out oldBytes);
+                if (!toInsert.NewEntity)
                 {
-                    if (primary != null)
-                        throw new Exception("DBreeze.Transaction.ObjectInsert: primary index can be defined only once");
-                    primary = idx;
-                    primary.FormIndex(null);
+                    if (toInsert.ptrToExisingEntity != null)
+                        CheckObjectReference(tableName, table, previous, lookup, old);
+
+                    result.OldEntityWasFound = true;
+                    if (toInsert.IncludeOldEntityIntoResult)
+                        result.OldEntity = DataTypesConvertor.ConvertBack<TObject>(old[0]);
+                    old[0] = fields[0];
+                    foreach (var field in fields)
+                    {
+                        if (field.Key == 0) continue;
+                        if (old.TryGetValue(field.Key, out byte[] key))
+                        {
+                            if (key.AsSpan().SequenceEqual(field.Value)) continue;
+                            if (OwnsObjectIndex(tableName, table, key, previous))
+                                (remove ??= new List<byte[]>()).Add(key);
+                        }
+                        if (field.Value == null)
+                            old.Remove(field.Key);
+                        else
+                        {
+                            old[field.Key] = field.Value;
+                            if (!relocate) (add ??= new List<byte[]>()).Add(field.Value);
+                        }
+                    }
+                    // An omitted index is retained on ordinary updates. When
+                    // moving the object, never reclaim an omitted foreign key.
+                    if (relocate)
+                    {
+                        foreach (var field in old)
+                            if (field.Key != 0 && !fields.ContainsKey(field.Key) &&
+                                !OwnsObjectIndex(tableName, table, field.Value, previous))
+                                old.Remove(field.Key);
+                    }
+                    fields = old;
                 }
-                else if (idx.AddPrimaryToTheEnd)
+                else
                 {
-                    if (primary == null)
+                    foreach (var field in old)
+                        if (field.Key != 0 && (!fields.TryGetValue(field.Key, out var next) ||
+                            !field.Value.AsSpan().SequenceEqual(next)) &&
+                            OwnsObjectIndex(tableName, table, field.Value, previous))
+                            (remove ??= new List<byte[]>()).Add(field.Value);
+                }
+            }
+
+            // Null secondary components are removal requests, not stored keys.
+            if (previous == null || toInsert.NewEntity)
+                foreach (var field in fields)
+                    if (field.Key != 0 && field.Value == null) fields.Remove(field.Key);
+
+            byte[] bytes = fields.Encode_DICT_PROTO_UINT_BYTEARRAY();
+            if (!relocate && oldBytes.AsSpan().SequenceEqual(bytes))
+            {
+                result.EntityWasInserted = false;
+                return result;
+            }
+
+            // Publish the index delta only after the new data is available.
+            byte[] address = InsertDataBlockWithFixedAddress(tableName, relocate ? null : previous, bytes);
+            if (remove != null)
+                foreach (var key in remove) _ownedSorter.Remove(tableName, key);
+            if (relocate)
+            {
+                foreach (var field in fields)
+                    if (field.Key != 0) _ownedSorter.Insert(tableName, field.Value, address);
+            }
+            else if (add != null)
+                foreach (var key in add) _ownedSorter.Insert(tableName, key, address);
+
+            if (speedUpdate) _ownedSorter.TablesWithOverwriteIsNotAllowed(tableName);
+            // The sorter borrows its values until Flush. The caller owns the
+            // returned byte array and may reuse it immediately.
+            result.PtrToObject = (byte[])address.Clone();
+            return result;
+        }
+
+        private static Dictionary<uint, byte[]> PrepareObjectIndexes(
+            IList<Objects.DBreezeIndex> indexes, out byte[] lookup)
+        {
+            Objects.DBreezeIndex primary = null;
+            foreach (var index in indexes)
+            {
+                if (index == null) throw new ArgumentException("Missing object index.", nameof(indexes));
+                if (!index.PrimaryIndex) continue;
+                if (primary != null)
+                    throw new Exception("DBreeze.Transaction.ObjectInsert: primary index can be defined only once");
+                primary = index;
+            }
+
+            // Preserve the serialized field order: entity, primary, suffixed,
+            // then independent indexes, stable within each group.
+            var fields = new Dictionary<uint, byte[]>(indexes.Count + 1) { [0] = null };
+            lookup = null;
+            if (primary != null)
+            {
+                lookup = primary.FormIndex(null);
+                if (lookup == null) throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_CANT_BE_NULL);
+                fields.Add(primary.IndexNumber, lookup);
+            }
+            for (int pass = 0; pass < 2; pass++)
+            {
+                foreach (var index in indexes)
+                {
+                    if (index.PrimaryIndex || index.AddPrimaryToTheEnd != (pass == 0)) continue;
+                    if (index.AddPrimaryToTheEnd && primary == null)
                         throw new Exception("DBreeze.Transaction.ObjectInsert: primary index has to be supplied");
-                    idx.FormIndex(primary.IndexNoPrefix);
+                    byte[] key = index.FormIndex(index.AddPrimaryToTheEnd ? lookup : null);
+                    if (!fields.TryAdd(index.IndexNumber, key))
+                        throw new Exception("DBreeze.Transaction.ObjectInsert: index definition is duplicated");
+                    lookup ??= key;
                 }
-                else
-                {
-                    idx.FormIndex(null);
-
-                    //Possible candidate to grab existing entity
-                    if (!toInsert.NewEntity && toInsert.ptrToExisingEntity == null && primary == null && idx.IndexNoPrefix != null)
-                    {   
-                        primary = idx;
-                    }
-                }
-                if (nidx.ContainsKey(idx.IndexNumber))
-                    throw new Exception("DBreeze.Transaction.ObjectInsert: index definition is duplicated");
-
-                nidx[idx.IndexNumber] = idx.IndexFull;
             }
-
-            if (!toInsert.NewEntity && toInsert.ptrToExisingEntity == null && primary == null)
+            if (lookup == null)
                 throw new Exception("DBreeze.Transaction.ObjectInsert: Not supplied index helping to grab entity");
+            return fields;
+        }
 
+        private byte[] ObjectAddress(string name, LTrie table, byte[] key)
+        {
+            if (_ownedSorter.TryGetPendingValue(name, key, out byte[] pending)) return pending;
+            // Pending keys have already been checked. Until the first index
+            // write the committed root still describes all other keys, even
+            // after writing new object data. The blocks use the writer below.
+            ITrieRootNode root = null;
+            if (!table.IndexTreeIsModified)
+                GetReadTableFromBuffer(name, out root, true);
+            var row = table.GetKey(ref key, root, false);
+            if (!row.Exists) return null;
+            byte[] value = row.Value;
+            if (value == null || value.Length < 16)
+                throw new InvalidOperationException("Object index has no fixed address.");
+            return value.Length == 16 ? value : value.AsSpan(0, 16).ToArray();
+        }
 
-            byte[] ptr = null;
-            bool newptr = true;
+        private bool OwnsObjectIndex(string name, LTrie table, byte[] key, byte[] address) =>
+            address.AsSpan().SequenceEqual(ObjectAddress(name, table, key));
 
-            //First element (index 0) holds value itself
-            //Other elements are existing indexes
-            Dictionary<uint, byte[]> d = new Dictionary<uint, byte[]>();            
+        private void CheckObjectReference(string name, LTrie table, byte[] address, byte[] lookup,
+            Dictionary<uint, byte[]> old)
+        {
+            // A wrapper is a snapshot. Re-read the current block and check the
+            // previous key before accepting a rename or updating a moved object.
+            if (!old.TryGetValue(lookup[0], out byte[] original) ||
+                !OwnsObjectIndex(name, table, original, address) ||
+                (!original.AsSpan().SequenceEqual(lookup) && ObjectAddress(name, table, lookup) != null))
+                throw new InvalidOperationException("The object index no longer identifies this address.");
+        }
 
-            //New indexes to be added
-            List<byte[]> newIdx = new List<byte[]>();
-            byte[] encodedVal = null;
-            byte[] val = null;
-
-            ITrieRootNode readRoot = null;
-            LTrie table = null;
-
-            //In case when in one transaction one primary index was inserted several times, we need to clear up RandomKeySorter existing value
-            var ptrExistingInRandom = this.RandomKeySorter.TryGetValueByKey(tableName, primary.IndexFull);
-
-            if(ptrExistingInRandom != null)
-            {
-                if (table == null)
-                    table = GetReadTableFromBuffer(tableName, out readRoot, true);
-
-                val = this.SelectDataBlockWithFixedAddress<byte[]>(tableName, ptrExistingInRandom);
-
-                Biser.Decode_DICT_PROTO_UINT_BYTEARRAY(val, d);
-
-                if(d != null)
-                {
-                    foreach(var el in d.Skip(1))
-                    {
-                        this.RandomKeySorter.Remove(tableName, el.Value);
-                    }
-
-                    d.Clear();
-                }
-             }
-            ///////////////////////////////////////////////
-
-
-
-            if (!toInsert.NewEntity)
-            {
-                //ITrieRootNode readRoot = null;
-                //LTrie table = null;
-
-                if (toInsert.ptrToExisingEntity == null)
-                {     
-                    if(table == null)
-                        table = GetReadTableFromBuffer(tableName, out readRoot, true);                   
-
-                    if (table != null)
-                    {                        
-                        var row = table.GetKey(ref primary.IndexFull, readRoot, false);
-                        if (row.Exists)
-                            ptr = row.Value.Substring(0, 16);
-                    }
-                }
-                else
-                {
-                    ptr = toInsert.ptrToExisingEntity;
-                    val = toInsert.ExisingEntity;
-                }
-
-                newptr = ptr == null;
-
-                if (!newptr)
-                {
-                    //Getting existing value
-                    if (toInsert.ptrToExisingEntity == null)
-                    {
-                        val = this.SelectDataBlock(tableName, ptr);
-                        val = table.SelectDataBlock(ref val, !(readRoot == null));
-                    }                  
-
-                    Biser.Decode_DICT_PROTO_UINT_BYTEARRAY(val, d);
-
-                    if(toInsert.IncludeOldEntityIntoResult)
-                        res.OldEntity = DataTypesConvertor.ConvertBack<TObject>(d[0]);
-                    res.OldEntityWasFound = true;
-                    
-                    d[0] = DataTypesConvertor.ConvertValue<TObject>(toInsert.Entity);
-                    
-                    if (speedUpdate)
-                    {
-                        //We must in any case delete all indexes and then insert new
-                        foreach (var idx in d.Skip(1))
-                        {
-                            if (nidx.ContainsKey((byte)idx.Key))
-                            {
-                                if (nidx[(byte)idx.Key] == null)
-                                    this.RandomKeySorter.Remove<byte[]>(tableName, idx.Value);
-                                else if (!nidx[(byte)idx.Key]._ByteArrayEquals(idx.Value))
-                                    this.RandomKeySorter.Remove<byte[]>(tableName, idx.Value);
-                            }
-                            else
-                                this.RandomKeySorter.Remove<byte[]>(tableName, idx.Value);
-                        }
-
-                        foreach (var idx in nidx)
-                        {
-                            if (idx.Value == null)
-                                d.Remove(idx.Key);
-                            else
-                                d[idx.Key] = idx.Value;
-                        }
-
-                        ptr = null;
-                        newptr = true;
-                    }
-                    else
-                    {
-                        //In the first element we got value itself
-                        //In the other - stored indexes
-                        foreach (var idx in nidx)
-                        {
-                            if (d.ContainsKey(idx.Key))
-                            {
-                                if (idx.Value == null)
-                                {
-                                    this.RandomKeySorter.Remove<byte[]>(tableName, d[idx.Key]);
-                                    d.Remove(idx.Key);
-                                    continue;
-                                }else if (!idx.Value._ByteArrayEquals(d[idx.Key]))
-                                {
-                                    this.RandomKeySorter.Remove<byte[]>(tableName, d[idx.Key]);
-                                    d[idx.Key] = idx.Value;
-                                    newIdx.Add(idx.Value);
-                                }
-                            }
-                            else
-                            {
-                                if (idx.Value == null)
-                                    continue;
-                                //new index must be added
-                                d[idx.Key] = idx.Value;
-                                newIdx.Add(idx.Value);
-                            }
-                        }
-
-                        //Checking may be we don't need to update anything                       
-                        encodedVal = d.Encode_DICT_PROTO_UINT_BYTEARRAY();
-                        if (newIdx.Count == 0 && val._ByteArrayEquals(encodedVal))
-                        {
-                            res.EntityWasInserted = false;
-                            return res;
-                        }
-                    }
-
-                }
-                else
-                {
-                    d[0] = DataTypesConvertor.ConvertValue<TObject>(toInsert.Entity);
-                    foreach (var idx in nidx)
-                    {
-                        if (idx.Value == null)
-                            continue;
-                        d[idx.Key] = idx.Value;
-                    }
-                }               
-            }
-            else
-            {
-                d[0] = DataTypesConvertor.ConvertValue<TObject>(toInsert.Entity);
-                foreach (var idx in nidx)
-                {
-                    if (idx.Value == null)
-                        continue;
-                    d[idx.Key] = idx.Value;
-                }
-            }
-            
-            if(encodedVal == null)
-                encodedVal = d.Encode_DICT_PROTO_UINT_BYTEARRAY();
-       
-            //Inserting enhanced object with current indexes                       
-            ptr = this.InsertDataBlockWithFixedAddress(tableName, ptr, encodedVal);
-            res.PtrToObject = ptr;
-
-            //Updating real primary/secondary keys references. Via RandomKeySorter
-            if (speedUpdate || newptr)
-            {
-                //Massive update will come always via RandomKeySorter
-                foreach (var idx in d.Skip(1))
-                {
-                    this.RandomKeySorter.Insert<byte[], byte[]>(tableName, idx.Value, ptr);
-                }
-
-            }
-            else
-            {
-                //Only new index
-                foreach (var idx in newIdx)
-                {
-                    this.RandomKeySorter.Insert<byte[], byte[]>(tableName, idx, ptr);
-                }
-            }
-
-            if (speedUpdate)
-                this.RandomKeySorter.TablesWithOverwriteIsNotAllowed(tableName);
-
-            return res;
+        private static Dictionary<uint, byte[]> ReadObjectFields(LTrie table, byte[] address, out byte[] bytes)
+        {
+            // Both levels of the fixed address must use the writer's view.
+            byte[] descriptor = table.SelectDataBlock(ref address, false);
+            bytes = table.SelectDataBlock(ref descriptor, false);
+            var fields = new Dictionary<uint, byte[]>();
+            Biser.Decode_DICT_PROTO_UINT_BYTEARRAY(bytes, fields);
+            if (!fields.ContainsKey(0))
+                throw new InvalidOperationException("Object data is missing.");
+            return fields;
         }
 
         /// <summary>
@@ -1293,65 +1220,28 @@ namespace DBreeze.Transactions
         /// <param name="speedUpdate">Aet to true to increase update speed (table can consume more physical space)</param>
         public void ObjectRemove(string tableName, byte[] index, bool speedUpdate = false)
         {
-            if (index == null)
-                return;
-            
-            ITrieRootNode readRoot = null;
-
-            LTrie table = GetReadTableFromBuffer(tableName, out readRoot, true);
-            byte[] val = null;
-
-            //In case when in one transaction one primary index was inserted several times, we need to clear up RandomKeySorter existing value
-            var ptrExistingInRandom = this.RandomKeySorter.TryGetValueByKey(tableName, index);
-
-            if (ptrExistingInRandom != null)
+            if (index == null) return;
+            EnsureTransactionOwner();
+            if (!transactionWriteTables.TryGetValue(tableName, out LTrie table))
             {
-                Dictionary<uint, byte[]> d = new Dictionary<uint, byte[]>();
-
-                val = this.SelectDataBlockWithFixedAddress<byte[]>(tableName, ptrExistingInRandom);
-
-                Biser.Decode_DICT_PROTO_UINT_BYTEARRAY(val, d);
-
-                if (d != null)
-                {
-                    foreach (var el in d.Skip(1))
-                    {
-                        this.RandomKeySorter.Remove(tableName, el.Value);
-                    }
-
-                    d.Clear();
-                }
+                // A remove on a missing table must not create it.
+                if (GetReadTableFromBuffer(tableName, out _) == null) return;
+                table = GetWriteTableForCurrentOwner(tableName);
             }
-            ///////////////////////////////////////////////
-
-
-            byte[] ptr = null;
-
-            if (table != null)
-            {                
-                var row = table.GetKey(ref index, readRoot,false);
-                if (row.Exists)
-                    ptr = row.Value.Substring(0, 16);
-            }
-            
-            if (ptr != null)
+            byte[] address = ObjectAddress(tableName, table, index);
+            if (address == null) return;
+            var fields = ReadObjectFields(table, address, out _);
+            // A shared secondary key may have been reassigned to another
+            // object. Resolve all owners before changing the pending batch.
+            foreach (var field in fields)
             {
-                Dictionary<uint, byte[]> d = new Dictionary<uint, byte[]>();
-
-                //Getting existing value
-                val = this.SelectDataBlock(tableName, ptr);
-                val = table.SelectDataBlock(ref val, !(readRoot == null));
-                Biser.Decode_DICT_PROTO_UINT_BYTEARRAY(val, d);
-
-                foreach (var idx in d.Skip(1))
-                {
-                    this.RandomKeySorter.Remove<byte[]>(tableName, idx.Value);
-                }
-
-                if (speedUpdate)
-                    this.RandomKeySorter.TablesWithOverwriteIsNotAllowed(tableName);
+                if (field.Key == 0 || field.Value.AsSpan().SequenceEqual(index)) continue;
+                if (!OwnsObjectIndex(tableName, table, field.Value, address))
+                    fields.Remove(field.Key);
             }
-            
+            foreach (var field in fields)
+                if (field.Key != 0) _ownedSorter.Remove(tableName, field.Value);
+            if (speedUpdate) _ownedSorter.TablesWithOverwriteIsNotAllowed(tableName);
         }
 
         /// <summary>
@@ -1469,15 +1359,10 @@ namespace DBreeze.Transactions
         {
             refToInsertedValue = null;
             WasUpdated = false;
-            
+            if (key is null)
+                ThrowNullWriteKey();
+
             LTrie table = GetWriteTableFromBuffer(tableName);
-
-            //Special check of null of nulls is integrated inside of the convertor
-            //For keys and values different convertors.
-
-
-            //DBreeze.Test.TestStatic.StartCounter("KEYS COMPUTE");
-
             byte[] btKey = DataTypesConvertor.ConvertKey<TKey>(key);
             byte[] btValue = DataTypesConvertor.ConvertValue<TValue>(value);
 
@@ -1492,15 +1377,13 @@ namespace DBreeze.Transactions
 
 
         /// <summary>
-        /// <para>After the end of transaction overwrite will be allowed again.</para>
-        /// <para>Concerns overwriting of values, trie search nodes and dataBlocks.</para>
-        /// <para>ref. documentation from [20130412]</para>
+        /// <para>Disables in-place updates of values, including InsertPart, trie nodes and dynamic blocks.</para>
+        /// <para>Applies to this table until the transaction is disposed. Commit and Rollback retain the setting.</para>
         /// </summary>
-        /// <param name="tableName"></param>      
+        /// <param name="tableName">Name of the table to configure.</param>
         public void Technical_SetTable_OverwriteIsNotAllowed(string tableName)
         {
-            LTrie table = GetWriteTableFromBuffer(tableName);
-            table.OverWriteIsAllowed = false;
+            GetWriteTableFromBuffer(tableName).DisableOverwrite();
         }
 
         ///// <summary>
@@ -1587,11 +1470,10 @@ namespace DBreeze.Transactions
         public void InsertPart<TKey, TValue>(string tableName, TKey key, TValue value, uint startIndex, out byte[] refToInsertedValue, out bool WasUpdated)
         {
             refToInsertedValue = null;
+            if (key is null)
+                ThrowNullWriteKey();
+
             LTrie table = GetWriteTableFromBuffer(tableName);
-
-            //Special check of null of nulls is integrated inside of the convertor
-            //For keys and values different convertors.
-
             byte[] btKey = DataTypesConvertor.ConvertKey<TKey>(key);
             byte[] btValue = DataTypesConvertor.ConvertValue<TValue>(value);
 
@@ -1614,10 +1496,14 @@ namespace DBreeze.Transactions
         /// <returns></returns>
         public NestedTable InsertTable<TKey>(string tableName, TKey key, uint tableIndex)
         {
+            EnsureTransactionOwner();
+            if (!LTrie.TryGetNestedTableOffset(tableIndex, out _))
+                throw LTrie.InvalidNestedTableIndex(tableIndex);
 
-            LTrie table = GetWriteTableFromBuffer(tableName);
-
+            // Validate the encoded key before reserving a writer or flushing its branch.
             byte[] btKey = DataTypesConvertor.ConvertKey<TKey>(key);
+            LTrie.ValidateNestedTableWriteKey(btKey);
+            LTrie table = GetWriteTableForCurrentOwner(tableName);
 
             LTrieRow row = table.GetKey(ref btKey, null, true);
                         
@@ -1644,6 +1530,12 @@ namespace DBreeze.Transactions
         /// <returns></returns>
         public NestedTable SelectTable<TKey>(string tableName, TKey key, uint tableIndex)
         {
+            if (!LTrie.TryGetNestedTableOffset(tableIndex, out _))
+            {
+                _transactionUnit.EnsureActive();
+                return new NestedTable(null, false, false) { ReadLifetime = ReadLifetime };
+            }
+
             ITrieRootNode readRoot = null;
             LTrie table = GetReadTableFromBuffer(tableName, out readRoot);
 
@@ -1696,7 +1588,7 @@ namespace DBreeze.Transactions
         /// <param name="withValuesRemove">if true, then values which are not in supplied dictionary will be removed from db, otherwise only appended and updated</param>
         public void InsertDictionary<TTableKey, TDictionaryKey, TDictionaryValue>(string tableName, TTableKey key, Dictionary<TDictionaryKey, TDictionaryValue> value, uint tableIndex,bool withValuesRemove)
         {
-            var subTable = this.InsertTable(tableName, key, tableIndex);
+            using var subTable = this.InsertTable(tableName, key, tableIndex);
 
             if (withValuesRemove)
             {
@@ -1775,12 +1667,8 @@ namespace DBreeze.Transactions
         /// <returns></returns>
         public Dictionary<TDictionaryKey, TDictionaryValue> SelectDictionary<TTableKey, TDictionaryKey, TDictionaryValue>(string tableName, TTableKey key, uint tableIndex)
         {
-            Dictionary<TDictionaryKey, TDictionaryValue> output = new Dictionary<TDictionaryKey, TDictionaryValue>();
-            foreach (var row in this.SelectTable<TTableKey>(tableName, key, tableIndex).SelectForward<TDictionaryKey, TDictionaryValue>())
-            {
-                output.Add(row.Key, row.Value);
-            }
-            return output;
+            using var subTable = SelectTable(tableName, key, tableIndex);
+            return subTable.SelectDictionary<TDictionaryKey, TDictionaryValue>();
         }
 
 
@@ -1819,7 +1707,7 @@ namespace DBreeze.Transactions
         /// <param name="withValuesRemove">if true, then values which are not in supplied HashSet will be removed from db, otherwise only appended and updated</param>
         public void InsertHashSet<TTableKey, THashSetKey>(string tableName, TTableKey key, HashSet<THashSetKey> value, uint tableIndex, bool withValuesRemove)
         {
-            var subTable = this.InsertTable(tableName, key, tableIndex);
+            using var subTable = this.InsertTable(tableName, key, tableIndex);
 
             if (withValuesRemove)
             {
@@ -1889,12 +1777,8 @@ namespace DBreeze.Transactions
         /// <returns></returns>
         public HashSet<THashSetKey> SelectHashSet<TTableKey, THashSetKey>(string tableName, TTableKey key, uint tableIndex)
         {
-            HashSet<THashSetKey> output = new HashSet<THashSetKey>();
-            foreach (var row in this.SelectTable<TTableKey>(tableName, key, tableIndex).SelectForward<THashSetKey, byte[]>())
-            {
-                output.Add(row.Key);
-            }
-            return output;
+            using var subTable = SelectTable(tableName, key, tableIndex);
+            return subTable.SelectHashSet<THashSetKey>();
         }
 
         /// <summary>
@@ -2157,23 +2041,6 @@ namespace DBreeze.Transactions
             tsh.MigrateTextSearchTableToEncrypted(oldTableName, newTableName);
         }
 
-        /// <summary>
-        /// Is called before COMMIT only
-        /// </summary>
-        void TextSearchHandlerCommit()
-        {
-            if (tsh != null && tsh.InsertWasPerformed)
-                tsh.BeforeCommit();
-        }
-
-        /// <summary>
-        /// Is called after COMMIT
-        /// </summary>
-        void TextSearchHandlerAfterCommit()
-        {
-            if(tsh != null && tsh.InsertWasPerformed)
-                tsh.AfterCommit();
-        }
         #endregion
 
         #region "Select one key"
@@ -2195,28 +2062,18 @@ namespace DBreeze.Transactions
         /// <returns></returns>
         public Row<TKey, TValue> Select<TKey, TValue>(string tableName, TKey key, bool AsReadVisibilityScope = false)
         {
-            ITrieRootNode readRoot = null;
-            LTrie table = GetReadTableFromBuffer(tableName, out readRoot, AsReadVisibilityScope);
-
+            LTrie table = GetReadTableFromBuffer(tableName, out var readRoot, AsReadVisibilityScope,
+                pointLookup: true, out bool writerPoint);
             if (table == null)
-            {
                 return new Row<TKey, TValue>(null, null, false, ReadLifetime);
-                //return new Row<TKey, TValue>(null, null, false, null, true);
-            }
-            else
-            {               
-                byte[] btKey = DataTypesConvertor.ConvertKey<TKey>(key);
 
-                LTrieRow row = table.GetKey(ref btKey, readRoot, this._valuesLazyLoadingIsOn);
-                /*
-                 * !(readRoot == null) means 
-                 * (readRoot == null) ? WRITING TABLE TRANSACTION, doesn't use cache for getting value : READING TABLE TRANSACTION, always uses value via cache
-                 */
-
-                return new Row<TKey, TValue>(row, null, !(readRoot == null), ReadLifetime);
-                //return new Row<TKey, TValue>(row._root, row.LinkToValue, row.Exists, row.Key, !(readRoot == null));
-
-            }
+            byte[] btKey = DataTypesConvertor.ConvertKey<TKey>(key);
+            // A clean writer may locate a key through committed nodes. Keep the writer's
+            // view for deferred values and nested tables, including edits made after Select.
+            LTrieRow row = writerPoint
+                ? table.GetWriterKeyFromReadRoot(btKey, (LTrieRootNode)readRoot, _valuesLazyLoadingIsOn)
+                : table.GetKey(ref btKey, readRoot, _valuesLazyLoadingIsOn);
+            return new Row<TKey, TValue>(row, null, readRoot != null && !writerPoint, ReadLifetime);
         }
 
         /// <summary>
@@ -2229,50 +2086,15 @@ namespace DBreeze.Transactions
         /// <returns></returns>
         public Row<TKey, TValue> SelectDirect<TKey, TValue>(string tableName, byte[] refToInsertedValue)
         {
-            ITrieRootNode readRoot = null;
-            LTrie table = GetReadTableFromBuffer(tableName, out readRoot);
-
-            if (table == null)
+            LTrie table = GetReadTableFromBuffer(tableName, out ITrieRootNode readRoot);
+            if (table == null || refToInsertedValue == null)
                 return new Row<TKey, TValue>(null, null, false, ReadLifetime);
 
-            if (refToInsertedValue == null)
-            {
-                return new Row<TKey, TValue>(null, null, false, ReadLifetime);
-            }
-            else
-            {
-                //Bringing refToInsertedValue to the pointer size of the table
-                refToInsertedValue = refToInsertedValue.RemoveLeadingElement(0).EnlargeByteArray_BigEndian(table.Storage.TrieSettings.POINTER_LENGTH);
-            }
-
-            if (table != null)
-            {
-                
-                LTrieRow ltr=new LTrieRow(((readRoot == null) ? table.rn : (LTrieRootNode)readRoot));
-
-                byte[] xKey=null;
-                byte[] xValue=null;
-                long valueStartPtr=0;
-                uint ValueLength = 0;
-
-                //new
-                table.Cache.ReadKeyValue(!(readRoot == null), refToInsertedValue, out valueStartPtr, out ValueLength, out xKey, out xValue);
-                ltr.ValueStartPointer = valueStartPtr;
-                ltr.ValueFullLength = ValueLength;
-                ltr.LinkToValue = refToInsertedValue;
-                ltr.Value = xValue;
-                ltr.ValueIsReadOut = true;
-                ltr.Key = xKey;
-
-                //was before
-                //ltr.Key = table.Cache.ReadKey(!(readRoot == null), refToInsertedValue);                
-                //ltr.LinkToValue = refToInsertedValue;
-
-                return new Row<TKey, TValue>(ltr, null, !(readRoot == null), ReadLifetime);
-                
-            }
-
-            return new Row<TKey, TValue>(null, null, false, ReadLifetime);
+            bool useCache = readRoot != null;
+            var root = useCache ? (LTrieRootNode)readRoot : table.rn;
+            var row = root.ReadDirect(refToInsertedValue, table.Storage.TrieSettings.POINTER_LENGTH,
+                useCache, lazy: false);
+            return new Row<TKey, TValue>(row, null, useCache, ReadLifetime);
         }
 
 
@@ -3010,29 +2832,142 @@ namespace DBreeze.Transactions
         #endregion
 
         /// <summary>
-        /// <para>Experimenting. Replaces existing table with the other table, created out of this engine or from the table that belongs to the engine.</para>
-        /// <para>Reading threads of tableName will wait till this operation occurs.</para>
-        /// <para>Note that source table files will be deleted. </para>
-        /// <para>Use when source table is a temporary table.</para>
+        /// Replaces a disk table with a prepared local table. A successful replacement
+        /// consumes the source files and cannot be undone by transaction rollback.
+        /// Reserve the participating names and finish their writes before replacement.
+        /// The two sets of files, including .rol and .rhp, must be disjoint.
+        /// A missing destination may be created. An internal source keeps its name and number.
+        /// Until a writer reuses it or the engine reopens, reading the consumed name returns
+        /// no rows without creating files. Do not retry a completed replacement after restart.
+        /// Keep a backup. After interruption verify the destination before retrying.
+        /// With incremental backup enabled, the archive includes the entire replacement.
+        /// Archive finalization or donor cleanup can report an error after the destination has changed.
+        /// Reacquire rows and nested tables after the operation.
         /// </summary>
-        /// <param name="tableName"></param>
-        /// <param name="newTableFullPath">Depends on thisEngineTable argument, if thisEngineTable == true then full path to the file is supplied, otherwise only source-tableName</param>
-        /// <param name="thisEngineTable">default false, indicates that table belongs to the engine and all open file pointers on it will be closed, use with temporary tables.</param>
+        /// <param name="tableName">Name of the destination table.</param>
+        /// <param name="newTableFullPath">An internal table name when sourceTableBelongsToEngine is true, otherwise a path outside this engine's registered table files.</param>
+        /// <param name="sourceTableBelongsToEngine">True to use a temporary table of this engine.</param>
         public void RestoreTableFromTheOtherFile(string tableName, string newTableFullPath, bool sourceTableBelongsToEngine = false)
         {
-            //LTrie table = GetWriteTableFromBuffer(tableName);
-            //table.Storage.RestoreTableFromTheOtherTable(newTableFullPath);
-
-            LTrie table = GetWriteTableFromBuffer(tableName);
-            LTrie tableSource = null;
-
+            EnsureTransactionOwner();
+            EnsureReadyForRestore(tableName);
+            var scheme = _transactionUnit.TransactionsCoordinator.GetSchema;
+            string target = scheme.GetRestoreDestinationPath(tableName);
+            DBreeze.Storage.FSR.RestoreFiles files = default;
+            LTrie destination;
+            LTrie source = null;
             if (sourceTableBelongsToEngine)
             {
-                tableSource = GetWriteTableFromBuffer(newTableFullPath);
-                tableSource.Storage.Table_Dispose();
-                newTableFullPath = _transactionUnit.TransactionsCoordinator.GetSchema.GetTablePathFromTableName(newTableFullPath);
+                if (String.Equals(tableName, newTableFullPath, StringComparison.Ordinal))
+                    throw new ArgumentException("Source and destination table paths must differ.", nameof(newTableFullPath));
+
+                EnsureReadyForRestore(newTableFullPath);
+                // Opening a cold donor can itself apply rollback and create companions.
+                string registered = scheme.GetTablePathFromTableName(newTableFullPath);
+                if (!String.IsNullOrEmpty(registered))
+                    files = new DBreeze.Storage.FSR.RestoreFiles(registered, target);
+                source = GetRestoreParticipant(newTableFullPath, null);
+                // The donor may already be open, bypassing restore-time initialization.
+                ((DBreeze.Storage.StorageLayer)source.Storage).ValidateOpenRestoreSource();
+                newTableFullPath = source.Storage.Table_FileName;
+                destination = GetRestoreParticipant(tableName, newTableFullPath);
             }
-            table.Storage.RestoreTableFromTheOtherTable(newTableFullPath);
+            else
+            {
+                // Acquiring a writer can create the destination. Keep the donor open
+                // until that step is complete, then release it for the move.
+                files = new DBreeze.Storage.FSR.RestoreFiles(newTableFullPath, target);
+                using var data = DBreeze.Storage.FSR.OpenExternalRestoreSource(files);
+                newTableFullPath = files.Source[0];
+                scheme.RequireExternalRestoreSource(newTableFullPath);
+                destination = GetRestoreParticipant(tableName, newTableFullPath);
+            }
+
+            if (!(destination.Storage is DBreeze.Storage.StorageLayer disk && disk.IsLocalDisk))
+                throw new NotSupportedException("Table replacement requires a local disk destination.");
+
+            // Reuse only this call's checked pair. Rebuild it if allocation or binding changed.
+            if (files == null || files.Source[0] != newTableFullPath || files.Destination[0] != disk.Table_FileName)
+                files = new DBreeze.Storage.FSR.RestoreFiles(newTableFullPath, disk.Table_FileName);
+
+            try
+            {
+                files.InternalSource = source != null;
+                source?.Storage.Table_Dispose();
+                destination.RestoreFromDisk(files);
+            }
+            finally
+            {
+                // A failed rename also closed the donor. Let the next access reopen
+                // its original files instead of reusing a disposed storage object.
+                if (source != null)
+                    DetachRestoreSource(source.TableName, source, files.Published);
+            }
+            files.CheckCleanup();
+        }
+
+        private void DetachRestoreSource(string name, LTrie source, bool consumed)
+        {
+            // Moving a file consumes the donor. Keeping it as a commit participant
+            // would make recovery reopen a file that has intentionally moved.
+            _transactionUnit.DetachRestoreSource(name, source);
+            transactionWriteTables.Remove(name);
+            transactionReadTables.Remove(name);
+            if (String.Equals(_lastReadTableName, name, StringComparison.Ordinal))
+            {
+                _lastReadTableName = null;
+                _lastReadTable = null;
+            }
+
+            var schema = _transactionUnit.TransactionsCoordinator.GetSchema;
+            string schemaKey = schema.GetUserTableNameAsString(name);
+            ulong opens;
+            lock (sync_openTable)
+            {
+                opens = _openTable[schemaKey];
+                _openTable.Remove(schemaKey);
+            }
+            source.TransactionIsFinished(OwnerThreadId);
+            schema.CloseRestoreSource(name, source, opens, consumed);
+        }
+
+        private void EnsureReadyForRestore(string name)
+        {
+            if ((transactionWriteTables.TryGetValue(name, out LTrie table) && table.TableIsModified) ||
+                _ownedSorter.HasPendingWrites(name))
+                throw new InvalidOperationException("Commit or roll back pending changes before replacing table: " + name);
+
+            // Use the active storage for a bound table. A memory table can have a numeric path.
+            if (table != null)
+            {
+                if (table.Storage is DBreeze.Storage.StorageLayer layer && layer.IsLocalDisk)
+                    return;
+            }
+            else
+            {
+                var scheme = _transactionUnit.TransactionsCoordinator.GetSchema;
+                if (scheme.IsLocalDiskTable(name))
+                    return;
+            }
+
+            throw new NotSupportedException("Table replacement requires local disk storage: " + name);
+        }
+
+        private LTrie GetRestoreParticipant(string name, string restoreFrom)
+        {
+            if (transactionWriteTables.TryGetValue(name, out LTrie table))
+                return table;
+
+            var coordinator = _transactionUnit.TransactionsCoordinator;
+            table = coordinator.GetTableForWrite(name, _transactionUnit, restoreSource: restoreFrom == null, restoreFrom);
+            if (table == null)
+                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.DB_IS_NOT_OPERABLE,
+                    coordinator.GetSchema.Engine.DBisOperableReason, new Exception());
+
+            transactionWriteTables.Add(name, table);
+            if (!(table.Storage is DBreeze.Storage.StorageLayer layer && layer.IsLocalDisk))
+                throw new NotSupportedException("Table replacement requires local disk storage: " + name);
+            return table;
         }
     }
 }

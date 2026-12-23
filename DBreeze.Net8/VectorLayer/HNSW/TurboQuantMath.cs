@@ -10,7 +10,7 @@
 using System;
 using System.Buffers;
 using System.Numerics;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 namespace DBreeze.HNSW
@@ -29,64 +29,127 @@ namespace DBreeze.HNSW
         private static readonly int _vs4d = 4 * Vector<double>.Count;
         #endregion
 
-        #region Global Cache for O(d^2) matrix generation
-        internal class MatrixCache
+        // A graph keeps its working set even when other graphs displace it from the
+        // shared cache. Only graph-owned copies of the settings hold this reference.
+        internal sealed class GraphSettings : TurboQuantParams
         {
-            public double[] HouseholderV_D;
-            public float[] HouseholderV_F;
-            public double[] Factors_D;
-            public float[] Factors_F;
-            public double[] QJLMatrix_D;
-            public float[] QJLMatrix_F;
-        }
+            private volatile Matrices<float> _current;
 
-        private static readonly ConcurrentDictionary<(int dim, int seed), MatrixCache> _matrixCaches = new ConcurrentDictionary<(int dim, int seed), MatrixCache>();
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static MatrixCache GetOrCreateMatrixCache(int dim, int seed)
-        {
-            return _matrixCaches.GetOrAdd((dim, seed), key =>
+            internal Matrices<float> ForDimension(int dim)
             {
-                var rng = CreateRng(key.seed);
-                var cache = new MatrixCache
-                {
-                    HouseholderV_D = new double[key.dim * key.dim],
-                    HouseholderV_F = new float[key.dim * key.dim],
-                    Factors_D = new double[key.dim],
-                    Factors_F = new float[key.dim],
-                    QJLMatrix_D = new double[key.dim * key.dim],
-                    QJLMatrix_F = new float[key.dim * key.dim]
-                };
+                var current = _current;
+                int seed = RandomSeed;
+                if (current != null && current.Dimension == dim && current.Seed == seed)
+                    return current;
 
-                // Generate Sequential Householder reflections
-                for (int h = 0; h < key.dim; h++)
+                lock (this)
                 {
-                    double vnormsq = 0;
-                    int baseIdx = h * key.dim;
-                    for (int i = 0; i < key.dim; i++)
-                    {
-                        double val = rng.BoxMuller();
-                        cache.HouseholderV_D[baseIdx + i] = val;
-                        cache.HouseholderV_F[baseIdx + i] = (float)val;
-                        vnormsq += val * val;
-                    }
-                    cache.Factors_D[h] = vnormsq >= 1e-30 ? (2.0 / vnormsq) : 0;
-                    cache.Factors_F[h] = (float)cache.Factors_D[h];
+                    current = _current;
+                    if (current == null || current.Dimension != dim || current.Seed != seed)
+                        _current = current = Matrices<float>.Get(dim, seed);
+                    return current;
                 }
-
-                // Generate QJL S Matrix (Inner-Product Transform stage)
-                var rngQjl = CreateRng(key.seed + 1000);
-                for (int i = 0; i < key.dim * key.dim; i++)
-                {
-                    double val = rngQjl.BoxMuller();
-                    cache.QJLMatrix_D[i] = val;
-                    cache.QJLMatrix_F[i] = (float)val;
-                }
-
-                return cache;
-            });
+            }
         }
-        #endregion
+
+        internal sealed class Matrices<T> where T : unmanaged
+#if DBREEZE_VECTOR_CYCLES
+            , IFloatingPointIeee754<T>
+#endif
+        {
+            // The quantizer has exactly two storage formats. Older targets
+            // that link this file predate the generic math interfaces.
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static void Store(T[] target, int index, double value)
+            {
+#if DBREEZE_VECTOR_CYCLES
+                target[index] = T.CreateTruncating(value);
+#else
+                // The array cast does not box the individual coefficients.
+                if (typeof(T) == typeof(float))
+                    ((float[])(object)target)[index] = (float)value;
+                else
+                    ((double[])(object)target)[index] = value;
+#endif
+            }
+
+            private const long Budget = 64L * 1024 * 1024;
+            private const int Capacity = 32;
+            private static readonly Dictionary<(int, int), Matrices<T>> Shared = new Dictionary<(int, int), Matrices<T>>();
+            private static readonly Queue<(int, int)> Order = new Queue<(int, int)>();
+            private static long reserved;
+
+            internal readonly int Dimension, Seed;
+            private readonly long _bytes;
+            private readonly Lazy<(T[] Values, T[] Factors)> _rotation;
+            private readonly Lazy<T[]> _projection;
+
+            internal (T[] Values, T[] Factors) Rotation => _rotation.Value;
+            internal T[] Projection => _projection.Value;
+
+            private Matrices(int dim, int seed)
+            {
+                Dimension = dim;
+                Seed = seed;
+                _bytes = (2L * dim * dim + dim) * (typeof(T) == typeof(float) ? sizeof(float) : sizeof(double));
+                _rotation = new Lazy<(T[], T[])>(BuildRotation);
+                _projection = new Lazy<T[]>(BuildProjection);
+            }
+
+            // Only metadata is protected by this lock. The two Lazy factories run
+            // independently, outside it, once per admitted dimension/seed pair.
+            internal static Matrices<T> Get(int dim, int seed)
+            {
+                var key = (dim, seed);
+                lock (Shared)
+                {
+                    if (Shared.TryGetValue(key, out var cached)) return cached;
+                    var pair = new Matrices<T>(dim, seed);
+                    if (pair._bytes > Budget) return pair;
+                    while (Order.Count >= Capacity || reserved + pair._bytes > Budget)
+                    {
+                        Shared.Remove(Order.Dequeue(), out var oldest);
+                        reserved -= oldest._bytes;
+                    }
+                    Order.Enqueue(key);
+                    Shared.Add(key, pair);
+                    reserved += pair._bytes;
+                    return pair;
+                }
+            }
+
+            private (T[], T[]) BuildRotation()
+            {
+                int dim = Dimension;
+                var values = new T[checked(dim * dim)];
+                var factors = new T[dim];
+                var rng = CreateRng(Seed);
+                int index = 0;
+                for (int h = 0; h < dim; h++)
+                {
+                    double squared = 0;
+                    for (int i = 0; i < dim; i++)
+                    {
+                        double value = rng.BoxMuller();
+                        Store(values, index++, value);
+                        // Preserve the original double accumulation even for float records.
+                        squared += value * value;
+                    }
+                    Store(factors, h, squared >= 1e-30 ? 2.0 / squared : 0);
+                }
+                return (values, factors);
+            }
+
+            private T[] BuildProjection()
+            {
+                // Stored QJL signs used two successive offsets of 1000 in the original encoder.
+                var rng = CreateRng(unchecked(Seed + 2000));
+                var values = new T[checked(Dimension * Dimension)];
+                for (int i = 0; i < values.Length; i++)
+                    Store(values, i, rng.BoxMuller());
+                return values;
+            }
+        }
 
         #region Seeded Gaussian RNG (Box-Muller)
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -287,53 +350,53 @@ namespace DBreeze.HNSW
         #region Fast Random Rotation (Cached)
         public static void ApplyRandomRotation(double[] vec, int dim, int seed)
         {
-            var cache = GetOrCreateMatrixCache(dim, seed);
+            var cache = Matrices<double>.Get(dim, seed).Rotation;
             for (int h = 0; h < dim; h++)
             {
-                double f = cache.Factors_D[h];
+                double f = cache.Factors[h];
                 if (f == 0) continue;
                 int baseIdx = h * dim;
-                double dot = DotProductSIMD(vec, cache.HouseholderV_D, baseIdx, dim);
-                MultiplyAddSIMD(vec, cache.HouseholderV_D, -f * dot, dim, baseIdx);
+                double dot = DotProductSIMD(vec, cache.Values, baseIdx, dim);
+                MultiplyAddSIMD(vec, cache.Values, -f * dot, dim, baseIdx);
             }
         }
 
         public static void ApplyInverseRotation(double[] vec, int dim, int seed)
         {
-            var cache = GetOrCreateMatrixCache(dim, seed);
+            var cache = Matrices<double>.Get(dim, seed).Rotation;
             for (int h = dim - 1; h >= 0; h--)
             {
-                double f = cache.Factors_D[h];
+                double f = cache.Factors[h];
                 if (f == 0) continue;
                 int baseIdx = h * dim;
-                double dot = DotProductSIMD(vec, cache.HouseholderV_D, baseIdx, dim);
-                MultiplyAddSIMD(vec, cache.HouseholderV_D, -f * dot, dim, baseIdx);
+                double dot = DotProductSIMD(vec, cache.Values, baseIdx, dim);
+                MultiplyAddSIMD(vec, cache.Values, -f * dot, dim, baseIdx);
             }
         }
 
-        public static void ApplyRandomRotation(float[] vec, int dim, int seed)
+        public static void ApplyRandomRotation(float[] vec, int dim, Matrices<float> matrices)
         {
-            var cache = GetOrCreateMatrixCache(dim, seed);
+            var cache = matrices.Rotation;
             for (int h = 0; h < dim; h++)
             {
-                float f = cache.Factors_F[h];
+                float f = cache.Factors[h];
                 if (f == 0) continue;
                 int baseIdx = h * dim;
-                float dot = DotProductSIMD(vec, cache.HouseholderV_F, baseIdx, dim);
-                MultiplyAddSIMD(vec, cache.HouseholderV_F, -f * dot, dim, baseIdx);
+                float dot = DotProductSIMD(vec, cache.Values, baseIdx, dim);
+                MultiplyAddSIMD(vec, cache.Values, -f * dot, dim, baseIdx);
             }
         }
 
-        public static void ApplyInverseRotation(float[] vec, int dim, int seed)
+        public static void ApplyInverseRotation(float[] vec, int dim, Matrices<float> matrices)
         {
-            var cache = GetOrCreateMatrixCache(dim, seed);
+            var cache = matrices.Rotation;
             for (int h = dim - 1; h >= 0; h--)
             {
-                float f = cache.Factors_F[h];
+                float f = cache.Factors[h];
                 if (f == 0) continue;
                 int baseIdx = h * dim;
-                float dot = DotProductSIMD(vec, cache.HouseholderV_F, baseIdx, dim);
-                MultiplyAddSIMD(vec, cache.HouseholderV_F, -f * dot, dim, baseIdx);
+                float dot = DotProductSIMD(vec, cache.Values, baseIdx, dim);
+                MultiplyAddSIMD(vec, cache.Values, -f * dot, dim, baseIdx);
             }
         }
         #endregion
@@ -399,11 +462,11 @@ namespace DBreeze.HNSW
 
         public static sbyte[] QJLQuantize(double[] residual, int dim, int seed)
         {
-            var cache = GetOrCreateMatrixCache(dim, seed);
+            var cache = Matrices<double>.Get(dim, seed).Projection;
             sbyte[] signs = new sbyte[dim];
             for (int i = 0; i < dim; i++)
             {
-                double dot = DotProductSIMD(residual, cache.QJLMatrix_D, i * dim, dim);
+                double dot = DotProductSIMD(residual, cache, i * dim, dim);
                 signs[i] = (sbyte)(dot >= 0 ? 1 : -1);
             }
             return signs;
@@ -411,37 +474,37 @@ namespace DBreeze.HNSW
 
         public static double[] QJLDequantize(sbyte[] signs, int dim, int seed)
         {
-            var cache = GetOrCreateMatrixCache(dim, seed);
+            var cache = Matrices<double>.Get(dim, seed).Projection;
             double[] result = new double[dim];
             double scale = Math.Sqrt(Math.PI / 2.0) / dim;
             for (int i = 0; i < dim; i++)
             {
-                MultiplyAddSIMD(result, cache.QJLMatrix_D, signs[i], dim, i * dim);
+                MultiplyAddSIMD(result, cache, signs[i], dim, i * dim);
             }
             ScaleSIMD(result, scale, dim);
             return result;
         }
 
-        public static sbyte[] QJLQuantize(float[] residual, int dim, int seed)
+        public static sbyte[] QJLQuantize(float[] residual, int dim, Matrices<float> matrices)
         {
-            var cache = GetOrCreateMatrixCache(dim, seed);
+            var cache = matrices.Projection;
             sbyte[] signs = new sbyte[dim];
             for (int i = 0; i < dim; i++)
             {
-                float dot = DotProductSIMD(residual, cache.QJLMatrix_F, i * dim, dim);
+                float dot = DotProductSIMD(residual, cache, i * dim, dim);
                 signs[i] = (sbyte)(dot >= 0 ? 1 : -1);
             }
             return signs;
         }
 
-        public static float[] QJLDequantizeF(sbyte[] signs, int dim, int seed)
+        public static float[] QJLDequantizeF(sbyte[] signs, int dim, Matrices<float> matrices)
         {
-            var cache = GetOrCreateMatrixCache(dim, seed);
+            var cache = matrices.Projection;
             float[] result = new float[dim];
             float scale = (float)(Math.Sqrt(Math.PI / 2.0) / dim);
             for (int i = 0; i < dim; i++)
             {
-                MultiplyAddSIMD(result, cache.QJLMatrix_F, signs[i], dim, i * dim);
+                MultiplyAddSIMD(result, cache, signs[i], dim, i * dim);
             }
             ScaleSIMD(result, scale, dim);
             return result;
@@ -470,23 +533,23 @@ namespace DBreeze.HNSW
             return result;
         }
 
-        public static byte[] QuantizeMseF(float[] vector, int dim, int bitWidth, int seed, out float norm)
+        public static byte[] QuantizeMseF(float[] vector, int dim, int bitWidth, Matrices<float> matrices, out float norm)
         {
             norm = NormSIMD(vector, dim);
             if (norm > 1e-30f) ScaleSIMD(vector, 1.0f / norm, dim);
 
-            ApplyRandomRotation(vector, dim, seed);
+            ApplyRandomRotation(vector, dim, matrices);
             byte[] indices = QuantizeCoordinates(vector, TurboQuantCodebooks.GetCentroids(bitWidth, dim), dim);
-            ApplyInverseRotation(vector, dim, seed);
+            ApplyInverseRotation(vector, dim, matrices);
 
             ScaleSIMD(vector, norm, dim);
             return indices;
         }
 
-        public static float[] DequantizeMseF(byte[] indices, int dim, int bitWidth, int seed, float norm)
+        public static float[] DequantizeMseF(byte[] indices, int dim, int bitWidth, Matrices<float> matrices, float norm)
         {
             float[] result = DequantizeCoordinatesF(indices, TurboQuantCodebooks.GetCentroids(bitWidth, dim), dim);
-            ApplyInverseRotation(result, dim, seed);
+            ApplyInverseRotation(result, dim, matrices);
             ScaleSIMD(result, norm, dim);
             return result;
         }
@@ -517,7 +580,7 @@ namespace DBreeze.HNSW
                 if (residualNorm > 1e-30)
                 {
                     ScaleSIMD(residual, 1.0 / residualNorm, dim);
-                    qjlSigns = QJLQuantize(residual, dim, seed + 1000);
+                    qjlSigns = QJLQuantize(residual, dim, seed);
                 }
                 else
                 {
@@ -540,7 +603,7 @@ namespace DBreeze.HNSW
 
             if (residualNorm > 1e-30)
             {
-                double[] qjlPart = QJLDequantize(qjlSigns, dim, seed + 1000);
+                double[] qjlPart = QJLDequantize(qjlSigns, dim, seed);
                                 
                 double fullQjlScale = norm * residualNorm;
                 MultiplyAddSIMD(result, qjlPart, fullQjlScale, dim);
@@ -548,7 +611,7 @@ namespace DBreeze.HNSW
             return result;
         }
 
-        public static void QuantizeProdSafeF(float[] original, int dim, int bitWidth, int seed,
+        public static void QuantizeProdSafeF(float[] original, int dim, int bitWidth, Matrices<float> matrices,
             out byte[] mseIndices, out sbyte[] qjlSigns, out float residualNorm, out float norm)
         {
             float[] unitVec = ArrayPool<float>.Shared.Rent(dim);
@@ -562,11 +625,11 @@ namespace DBreeze.HNSW
                 if (norm > 1e-30f) ScaleSIMD(unitVec, 1.0f / norm, dim);
 
                 Array.Copy(unitVec, rotatedUnit, dim);
-                ApplyRandomRotation(rotatedUnit, dim, seed);
+                ApplyRandomRotation(rotatedUnit, dim, matrices);
 
                 int mseBits = Math.Max(1, bitWidth - 1);
                 mseIndices = QuantizeCoordinates(rotatedUnit, TurboQuantCodebooks.GetCentroids(mseBits, dim), dim);
-                ApplyInverseRotation(rotatedUnit, dim, seed);
+                ApplyInverseRotation(rotatedUnit, dim, matrices);
 
                 for (int i = 0; i < dim; i++) residual[i] = unitVec[i] - rotatedUnit[i];
                 residualNorm = NormSIMD(residual, dim);
@@ -574,7 +637,7 @@ namespace DBreeze.HNSW
                 if (residualNorm > 1e-30f)
                 {
                     ScaleSIMD(residual, 1.0f / residualNorm, dim);
-                    qjlSigns = QJLQuantize(residual, dim, seed + 1000);
+                    qjlSigns = QJLQuantize(residual, dim, matrices);
                 }
                 else
                 {
@@ -590,14 +653,14 @@ namespace DBreeze.HNSW
             }
         }
 
-        public static float[] DequantizeProdF(byte[] mseIndices, sbyte[] qjlSigns, int dim, int bitWidth, int seed, float norm, float residualNorm)
+        public static float[] DequantizeProdF(byte[] mseIndices, sbyte[] qjlSigns, int dim, int bitWidth, Matrices<float> matrices, float norm, float residualNorm)
         {
             int mseBits = Math.Max(1, bitWidth - 1);
-            float[] result = DequantizeMseF(mseIndices, dim, mseBits, seed, norm);
+            float[] result = DequantizeMseF(mseIndices, dim, mseBits, matrices, norm);
 
             if (residualNorm > 1e-30f)
             {
-                float[] qjlPart = QJLDequantizeF(qjlSigns, dim, seed + 1000);
+                float[] qjlPart = QJLDequantizeF(qjlSigns, dim, matrices);
                                 
                 float fullQjlScale = norm * residualNorm;
                 MultiplyAddSIMD(result, qjlPart, fullQjlScale, dim);

@@ -29,10 +29,6 @@ namespace DBreeze.LianaTrie
         // value epoch, keeping their allocation size unchanged.
         internal readonly DateTime StorageIncarnation;
         private CommittedReadNode[] _committedReadPathNodes;
-        private ulong[] _committedReadPathPointers;
-        private byte[] _committedReadPathKey;
-        private int _committedReadPathCount;
-      
 
         /// <summary>
         /// Indicates quantity of Records in the table
@@ -57,6 +53,80 @@ namespace DBreeze.LianaTrie
             this.ReadRootNode();
 
 
+        }
+
+        // A live NestedTable can outlast a writer's commit. Replace only its cached
+        // read root, leaving roots held by previously returned rows alone.
+        internal static LTrieRootNode GetNestedReadRoot(LTrie tree, ref LTrieRootNode cached)
+        {
+            if (cached == null || !tree.IsCurrentReadVersion(cached._committedReadEpoch))
+                cached = new LTrieRootNode(tree);
+            return cached;
+        }
+
+        internal static LTrieRow ReadNestedDirect(LTrie tree, byte[] link, ushort pointerLength,
+            bool useCache, bool lazy)
+        {
+            // Physical record reads do not walk the tree. The existing root
+            // already carries the storage incarnation for both views.
+            return tree.rn.ReadDirect(link, pointerLength, useCache, lazy);
+        }
+
+        // A direct link is an absolute offset in the owning table. Only this
+        // lookup uses its point-read path; nested iterators keep their windows.
+        internal IStorage DirectStorage => Tree.Storage is NestedTableStorage nested
+            ? nested.MasterStorage : Tree.Storage;
+
+        internal LTrieRow ReadDirect(byte[] link, ushort pointerLength, bool useCache, bool lazy)
+        {
+            // Links encode nonnegative Int64 offsets in big-endian order. The root is
+            // reserved even when the caller accesses a nested table.
+            ReadOnlySpan<byte> address = link.AsSpan().TrimStart((byte)0);
+            if (address.IsEmpty || address.Length > sizeof(long) ||
+                (address.Length == sizeof(long) && address[0] >= 0x80) ||
+                (address.Length == 1 && address[0] < DefaultRootSize))
+                return null;
+
+            // Own a single copy. A retained row must survive caller reuse of link.
+            byte[] pointer = new byte[Math.Max(pointerLength, address.Length)];
+            address.CopyTo(pointer.AsSpan(pointer.Length - address.Length));
+            var row = new LTrieRow(this);
+            row.InitializeLink(pointer);
+            long offset = checked((long)pointer.DynamicLength_To_UInt64_BigEndian());
+            using var reader = DirectStorage.BeginRecordRead(useCache, point: true);
+            Span<byte> probe = stackalloc byte[111];
+            ReadOnlySpan<byte> data = probe;
+            if (!reader.TryReadInto(offset, probe))
+                data = reader.Read(offset, probe.Length);
+            var header = new ValueRecordHeader(data);
+            int keyEnd = header.Size + header.KeySize;
+            if (keyEnd > data.Length)
+            {
+                data = reader.Read(offset, keyEnd, offset);
+                if (keyEnd > data.Length)
+                    throw new InvalidOperationException("Truncated direct record key.");
+            }
+            row.Key = data.Slice(header.Size, header.KeySize).ToArray();
+
+            // Defer writer metadata too: the writer can change the record before Value.
+            if (useCache || !lazy)
+            {
+                row.ValueStartPointer = checked(offset + keyEnd);
+                row.ValueFullLength = (uint)header.ValueSize;
+                row.ValueIsNull = header.IsNull;
+                row.CommittedValueEpoch = reader.Epoch;
+            }
+            if (lazy)
+                row.ReadKind = LTrieRow.ValueReadKind.Direct;
+            else
+            {
+                row.Value = header.IsNull ? null : header.ValueSize == 0 ? Array.Empty<byte>() :
+                    header.ValueSize <= data.Length - keyEnd ? data.Slice(keyEnd, header.ValueSize).ToArray() :
+                    reader.Read(row.ValueStartPointer, header.ValueSize, offset);
+                row.EnsureCompleteValue(row.Value);
+                row.ValueIsReadOut = true;
+            }
+            return row;
         }
 
         private void ReadRootNode()
@@ -315,18 +385,38 @@ namespace DBreeze.LianaTrie
         /// <returns></returns>
         public byte[] AddKey(ref byte[] key, ref byte[] value, out bool WasUpdated, bool dontUpdateIfExists)
         {
-            //indicates that key we insert, already existed in the system and was updated
             WasUpdated = false;
+            ValidateKeyLength(key);
+            return AddKeyValidated(ref key, ref value, out WasUpdated, dontUpdateIfExists);
+        }
 
-            //if (key == null || key.Length == 0)
-            //    return;
+        // LTrie calls these guards before entering the rollback region. Direct root callers
+        // use the public methods above and below, which enforce the same checks.
+        internal static void ValidateKeyLength(byte[] key)
+        {
+            if (key != null && key.Length > UInt16.MaxValue)
+                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_IS_TOO_LONG);
+        }
+
+        internal static void ValidateChangeKeys(byte[] oldKey, byte[] newKey)
+        {
+            // A null insertion is a no-op at the root. Reject it before removing a rename source.
+            if (oldKey == null || newKey == null)
+                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_CANT_BE_NULL);
+        }
+
+        internal static void ValidatePartialWrite(byte[] key, byte[] value)
+        {
+            ValidateKeyLength(key);
+            if (key != null && value == null)
+                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.PARTIAL_VALUE_CANT_BE_NULL);
+        }
+
+        internal byte[] AddKeyValidated(ref byte[] key, ref byte[] value, out bool WasUpdated, bool dontUpdateIfExists)
+        {
+            WasUpdated = false;
             if (key == null)
                 return null;
-
-            if (key.Length > UInt16.MaxValue)
-                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_IS_TOO_LONG);
-
-
 
             LTrieGenerationNode gn = null;
 
@@ -342,7 +432,7 @@ namespace DBreeze.LianaTrie
             }
 
 
-            LTrieSetupKidResult res = new LTrieSetupKidResult();
+            LTrieGenerationNode.WriteStep res = default;
 
             byte[] key1 = null; //we need it as null
             byte[] val1 = null;
@@ -428,8 +518,6 @@ namespace DBreeze.LianaTrie
                         _generationMap[i].SetupKidWithValue(res.KeyOldKid[i], false, ref key1, ref val1, true, out WasUpdated, dontUpdateIfExists);
                     }
 
-                    //Cleaning up KeyOldKid - probably not necessary, de bene esse (just in case)
-                    res.KeyOldKid = null;
                 }
 
 
@@ -470,19 +558,18 @@ namespace DBreeze.LianaTrie
         public byte[] AddKeyPartially(ref byte[] key, ref byte[] value, uint startIndex, out long valueStartPtr,out bool WasUpdated)
         {
             WasUpdated = false;
+            ValidatePartialWrite(key, value);
+            return AddKeyPartiallyValidated(ref key, ref value, startIndex, out valueStartPtr, out WasUpdated);
+        }
 
+        internal byte[] AddKeyPartiallyValidated(ref byte[] key, ref byte[] value, uint startIndex, out long valueStartPtr, out bool WasUpdated)
+        {
+            WasUpdated = false;
             if (key == null)
             {
                 valueStartPtr = -1;
                 return null;
             }
-
-            if (key.Length > UInt16.MaxValue)
-                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_IS_TOO_LONG);
-
-            if (value == null)
-                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.PARTIAL_VALUE_CANT_BE_NULL);
-
 
             LTrieGenerationNode gn = null;
 
@@ -498,7 +585,7 @@ namespace DBreeze.LianaTrie
             }
 
 
-            LTrieSetupKidResult res = new LTrieSetupKidResult();
+            LTrieGenerationNode.WriteStep res = default;
 
             byte[] key1 = null; //we need it as null
             byte[] val1 = null;
@@ -581,8 +668,6 @@ namespace DBreeze.LianaTrie
                         _generationMap[i].SetupKidWithValuePartially(res.KeyOldKid[i], false, ref key1, ref val1, true, startIndex, out valueStartPtr, out WasUpdated);
                     }
 
-                    //Cleaning up KeyOldKid - probably not necessary, de bene esse (just in case)
-                    res.KeyOldKid = null;
                 }
 
 
@@ -685,27 +770,23 @@ namespace DBreeze.LianaTrie
         /// <returns></returns>
         public bool ChangeKey(ref byte[] oldKey, ref byte[] newKey, out byte[] refToInsertedValue)
         {
-            //The best way read old, remove, and create new, with holding of transactions,
-            //just changing pointers to the value will give nothing, because in the value also the full key is written, so we will need 
-            //to make new value
             refToInsertedValue = null;
+            ValidateChangeKeys(oldKey, newKey);
+            var row = GetKey(oldKey, false, false);
+            if (!row.Exists)
+                return false;
 
-            var row = this.GetKey(oldKey, false, false);
+            ValidateKeyLength(newKey);
+            refToInsertedValue = ChangeExistingKey(row, ref oldKey, ref newKey, out _);
+            return true;
+        }
 
-            if (row.Exists)
-            {
-                byte[] oldKeyValue = row.GetFullValue(false);
-                bool WasRemoved = false;
-                byte[] deletedValue = null;
-                this.RemoveKey(ref oldKey, out WasRemoved, false, out deletedValue);
-                bool WasUpdated = false;
-                refToInsertedValue = this.AddKey(ref newKey, ref oldKeyValue,out WasUpdated,false);
-
-                refToInsertedValue = refToInsertedValue.EnlargeByteArray_BigEndian(8);
-
-                return true;
-            }
-            return false;
+        internal byte[] ChangeExistingKey(LTrieRow row, ref byte[] oldKey, ref byte[] newKey, out bool updated)
+        {
+            byte[] oldKeyValue = row.GetFullValue(false);
+            RemoveKey(ref oldKey, out _, false, out _);
+            byte[] link = AddKeyValidated(ref newKey, ref oldKeyValue, out updated, false);
+            return link.EnlargeByteArray_BigEndian(8);
         }
        
 
@@ -721,15 +802,16 @@ namespace DBreeze.LianaTrie
         {
             WasRemoved = false;
             deletedValue = null;
-            //if (key == null || key.Length == 0)
-            //    return;
+            ValidateKeyLength(key);
+            RemoveKeyValidated(ref key, out WasRemoved, retrieveDeletedValue, out deletedValue);
+        }
 
+        internal void RemoveKeyValidated(ref byte[] key, out bool WasRemoved, bool retrieveDeletedValue, out byte[] deletedValue)
+        {
+            WasRemoved = false;
+            deletedValue = null;
             if (key == null)
                 return;
-
-            if (key.Length > UInt16.MaxValue)
-                throw DBreezeException.Throw(DBreezeException.eDBreezeExceptions.KEY_IS_TOO_LONG);
-
 
             LTrieGenerationNode gn = null;
 
@@ -745,7 +827,6 @@ namespace DBreeze.LianaTrie
             }
 
          
-            LTrieSetupKidResult res = new LTrieSetupKidResult();
 
             //byte[] key1 = null; //we need it as null
             //byte[] val1 = null;
@@ -947,36 +1028,47 @@ namespace DBreeze.LianaTrie
         internal LTrieRow GetKeyReadOnly(byte[] key, bool ValuesLazyLoadingIsOn)
         {
             if (Tree.CommittedReadNodeCache != null)
-                return GetKeyReadOnlyFast(key, ValuesLazyLoadingIsOn);
+                return GetKeyReadOnlyFast(key, ValuesLazyLoadingIsOn, out _);
             return GetKeyCore(key, useCache: true, ValuesLazyLoadingIsOn,
                 preserveDirtySuffix: false);
         }
 
-        private LTrieRow GetKeyReadOnlyFast(byte[] key, bool valuesLazyLoadingIsOn)
+        internal LTrieRow GetWriterPoint(byte[] key, bool lazy, LTrieRootNode writer)
         {
+            if (key == null || key.Length == 0)
+                return writer.GetKey(key, false, lazy);
+
+            LTrieRow row = GetKeyReadOnlyFast(key, lazy, out int pathCount, writer);
+            // Prefix rows can refer to a pointer inside a writer node. Release the same
+            // suffix as GetKeyCore when the lookup actually descended into another branch.
+            var map = writer._generationMap;
+            int shared = Math.Min(map.Count(), pathCount);
+            for (int i = 1; i < shared; i++)
+            {
+                if (map[i].Value == key[i - 1])
+                    continue;
+                map.RemoveBiggerOrEqualThenKey(i);
+                break;
+            }
+            return row;
+        }
+
+        private LTrieRow GetKeyReadOnlyFast(byte[] key, bool valuesLazyLoadingIsOn,
+            out int pathCount, LTrieRootNode writer = null)
+        {
+            pathCount = 0;
             var row = new LTrieRow(this) { Key = key };
             if (key == null)
                 return row;
 
-            int commonPrefix = 0;
-            if (_committedReadPathKey != null)
-            {
-                int commonLimit = Math.Min(key.Length, _committedReadPathKey.Length);
-                while (commonPrefix < commonLimit &&
-                    key[commonPrefix] == _committedReadPathKey[commonPrefix])
-                    commonPrefix++;
-            }
-
-            EnsureCommittedReadPathCapacity(key.Length + 1);
-            int retainedPathCount = Math.Min(_committedReadPathCount, commonPrefix + 1);
-            if (_committedReadPathKey == null || _committedReadPathKey.Length != key.Length)
-                _committedReadPathKey = new byte[key.Length];
-            if (key.Length != 0)
-                Buffer.BlockCopy(key, 0, _committedReadPathKey, 0, key.Length);
-            _committedReadPathCount = retainedPathCount;
-
+            // This root fixes the tree and epoch. At each depth the parent
+            // supplies the exact child address, including after a branch change.
+            var path = System.Threading.Volatile.Read(ref _committedReadPathNodes);
+            if (path == null)
+                path = GrowReadPath(null);
             ulong nodePointer = CommittedReadNode.ReadPointer(LinkToZeroNode, 0, DefaultPointerLen);
-            CommittedReadNode node = GetCommittedReadNode(0, nodePointer, retainedPathCount);
+            CommittedReadNode node = GetCommittedReadNode(path, 0, nodePointer);
+            pathCount = 1;
 
             if (key.Length == 0)
             {
@@ -994,28 +1086,39 @@ namespace DBreeze.LianaTrie
                 if (!linkToNode)
                     return ReadCommittedValueRow(row, key, pointer, valuesLazyLoadingIsOn);
 
-                node = GetCommittedReadNode(depth + 1, pointer, retainedPathCount);
+                if (depth + 1 == path.Length)
+                    path = GrowReadPath(path);
+                node = GetCommittedReadNode(path, depth + 1, pointer);
+                pathCount = depth + 2;
             }
 
+            if (writer != null)
+                return writer.GetKey(key, false, valuesLazyLoadingIsOn);
             if (node.TryGet(256, out ulong valuePointer, out _))
                 return ReadCommittedValueRow(row, key, valuePointer,
                     valuesLazyLoadingIsOn);
             return row;
         }
 
-        private CommittedReadNode GetCommittedReadNode(int depth, ulong pointer, int retainedPathCount)
+        private CommittedReadNode[] GrowReadPath(CommittedReadNode[] path)
         {
-            CommittedReadNode node;
-            if (depth < retainedPathCount &&
-                _committedReadPathPointers[depth] == pointer &&
-                (node = _committedReadPathNodes[depth]) != null)
+            // Reserve by traversed depth. A long key can end at the first node.
+            Array.Resize(ref path, path == null ? 16 : path.Length * 2);
+            System.Threading.Volatile.Write(ref _committedReadPathNodes, path);
+            return path;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private CommittedReadNode GetCommittedReadNode(CommittedReadNode[] path, int depth, ulong pointer)
+        {
+            // Publish address and immutable links together. A concurrent lookup
+            // can replace a slot but cannot pair another node with this address.
+            CommittedReadNode node = System.Threading.Volatile.Read(ref path[depth]);
+            if (node != null && node.Pointer == pointer)
                 return node;
 
             node = Tree.CommittedReadNodeCache.GetOrLoad(_committedReadEpoch, pointer);
-            _committedReadPathNodes[depth] = node;
-            _committedReadPathPointers[depth] = pointer;
-            if (_committedReadPathCount <= depth)
-                _committedReadPathCount = depth + 1;
+            System.Threading.Volatile.Write(ref path[depth], node);
             return node;
         }
 
@@ -1035,17 +1138,15 @@ namespace DBreeze.LianaTrie
                 if (!Tree.Cache.ReadKeyMatches(true, valuePointer, requestedKey,
                     out valueStartPointer, out valueLength, out valueIsNull, out valueEpoch))
                     return row;
-                storedKey = requestedKey;
             }
             else
             {
                 pointerBytes = CommittedReadNode.PointerToBytes(valuePointer, DefaultPointerLen);
                 Tree.Cache.ReadKeyValueCommittedPoint(pointerBytes, out valueStartPointer,
                     out valueLength, out storedKey, out value);
+                if (requestedKey.Length != storedKey.Length || !requestedKey._ByteArrayEquals(storedKey))
+                    return row;
             }
-
-            if (requestedKey.Length != storedKey.Length || !requestedKey._ByteArrayEquals(storedKey))
-                return row;
 
             if (!valuesLazyLoadingIsOn)
             {
@@ -1062,19 +1163,10 @@ namespace DBreeze.LianaTrie
                 row.CommittedValueEpoch = valueEpoch;
             }
 
-            row.LinkToValue = pointerBytes ??
-                CommittedReadNode.PointerToBytes(valuePointer, DefaultPointerLen);
-            row.PreferCommittedPointRead = true;
+            row.InitializeLink(pointerBytes ??
+                CommittedReadNode.PointerToBytes(valuePointer, DefaultPointerLen));
+            row.ReadKind = LTrieRow.ValueReadKind.CommittedPoint;
             return row;
-        }
-
-        private void EnsureCommittedReadPathCapacity(int required)
-        {
-            if (_committedReadPathNodes != null && _committedReadPathNodes.Length >= required)
-                return;
-            int capacity = Math.Max(16, required);
-            Array.Resize(ref _committedReadPathNodes, capacity);
-            Array.Resize(ref _committedReadPathPointers, capacity);
         }
 
         private LTrieRow GetKeyCore(byte[] key, bool useCache, bool ValuesLazyLoadingIsOn,
@@ -1119,7 +1211,8 @@ namespace DBreeze.LianaTrie
                 kidDef = _generationMap[0].GetKidAsValue(true, 1);
                 if (kidDef.Exists)
                 {
-                    kv.LinkToValue = kidDef.Ptr;
+                    // GetKidValue returns the node's mutable terminal pointer.
+                    kv.InitializeTerminalLink(kidDef.Ptr, !useCache && ValuesLazyLoadingIsOn);
                 }
                 return kv;
             }
@@ -1175,7 +1268,7 @@ namespace DBreeze.LianaTrie
                 {
                     if (kidDef.ValueKid)
                     {
-                        kv.LinkToValue = kidDef.Ptr;
+                        kv.InitializeTerminalLink(kidDef.Ptr, !useCache && ValuesLazyLoadingIsOn);
                         return kv;
                     }
 
@@ -1218,7 +1311,7 @@ namespace DBreeze.LianaTrie
                             kv.ValueIsNull = valueIsNull;
                             kv.CommittedValueEpoch = valueEpoch;
                         }
-                        kv.LinkToValue = kidDef.Ptr;
+                        kv.InitializeLink(kidDef.Ptr);
                         return kv;
                     }
 
@@ -1238,5 +1331,185 @@ namespace DBreeze.LianaTrie
         }
 
         #endregion
+
+        // An inclusive range with only the last two bytes varying. A common
+        // prefix has one path. A compressed leaf there is the only candidate.
+        // Return null to request a regular scan if key widths are mixed.
+        internal IEnumerable<LTrieRow> ReadCommittedSuffixRange(byte[] low, byte[] high, bool lazy, bool reverse)
+        {
+            if (Tree.CommittedReadNodeCache == null) return null;
+            int depth = low.Length - 2;
+            if (depth < 0 || high.Length != low.Length || low[^1] != 0 || high[^1] != 255 ||
+                !low.AsSpan(0, depth).SequenceEqual(high.AsSpan(0, depth))) return null;
+
+            var path = System.Threading.Volatile.Read(ref _committedReadPathNodes) ?? GrowReadPath(null);
+            ulong pointer = CommittedReadNode.ReadPointer(LinkToZeroNode, 0, DefaultPointerLen);
+            var node = GetCommittedReadNode(path, 0, pointer);
+            for (int i = 0; i < depth; i++)
+            {
+                if (!node.TryGet(low[i], out pointer, out bool branch)) return Array.Empty<LTrieRow>();
+                if (!branch)
+                {
+                    var row = ReadRangeLeaf(pointer, low, high, lazy);
+                    return row == null ? Array.Empty<LTrieRow>() : new[] { row };
+                }
+                if (i + 1 == path.Length) path = GrowReadPath(path);
+                node = GetCommittedReadNode(path, i + 1, pointer);
+            }
+
+            // Collect addresses only, before yielding anything. A terminal
+            // or deeper branch can require the general variable-width cursor.
+            var links = new List<ulong>();
+            for (int penultimate = low[depth]; penultimate <= high[depth]; penultimate++)
+            {
+                if (!node.TryGet(penultimate, out pointer, out bool branch)) continue;
+                if (!branch)
+                {
+                    links.Add(pointer);
+                    continue;
+                }
+                if (depth + 1 == path.Length) path = GrowReadPath(path);
+                var child = GetCommittedReadNode(path, depth + 1, pointer);
+                if (child.TryGet(256, out _, out _)) return null;
+                for (int last = 0; last < 256; last++)
+                {
+                    if (!child.TryGet(last, out pointer, out branch)) continue;
+                    if (branch) return null;
+                    links.Add(pointer);
+                }
+            }
+            if (reverse) links.Reverse();
+            return ReadRangeLeaves(links, low, high, lazy);
+        }
+
+        private IEnumerable<LTrieRow> ReadRangeLeaves(List<ulong> links, byte[] low, byte[] high, bool lazy)
+        {
+            foreach (ulong link in links)
+            {
+                var row = ReadRangeLeaf(link, low, high, lazy);
+                if (row != null) yield return row;
+            }
+        }
+
+        private LTrieRow ReadRangeLeaf(ulong address, byte[] low, byte[] high, bool lazy)
+        {
+            byte[] link = CommittedReadNode.PointerToBytes(address, DefaultPointerLen);
+            var row = new LTrieRow(this);
+            if (lazy)
+                row.Key = Tree.Cache.ReadIteratorKey(true, link, row);
+            else
+            {
+                // Keep the key and eagerly requested value in the same read.
+                Tree.Cache.ReadKeyValue(true, link, out var start, out var size, out var key, out var value);
+                row.Key = key;
+                row.ValueStartPointer = start;
+                row.ValueFullLength = size;
+                row.Value = value;
+                row.ValueIsReadOut = true;
+            }
+            if (row.Key.AsSpan().SequenceCompareTo(low) < 0 || row.Key.AsSpan().SequenceCompareTo(high) > 0)
+                return null;
+            row.InitializeLink(link);
+            return row;
+        }
+
+        // For fixed-width keys, check a prefix ending with a masked byte.
+        // RootChildren has loaded the writer's root. Follow its current path
+        // without materializing a row. A compressed leaf is the only possible
+        // match, even if its trailing metadata differs from the requested key.
+        internal bool? MatchWriterPrefix(byte[] key, int index, byte mask)
+        {
+            if (_generationMap.Count() == 0) return null;
+            var node = _generationMap[0];
+            for (int i = 0; i < index; i++)
+            {
+                byte label = key[i];
+                if (!node.KidsInNode.IsBranch(label, out var leaf))
+                {
+                    if (leaf == null) return false;
+                    byte[] stored = Tree.Cache.ReadKey(false, leaf, out _, out _, out _);
+                    return stored.Length == key.Length &&
+                        (stored[index] & mask) == (key[index] & mask) &&
+                        stored.AsSpan(0, index).SequenceEqual(key.AsSpan(0, index));
+                }
+
+                int depth = i + 1;
+                if (_generationMap.ContainsKey(depth))
+                {
+                    var child = _generationMap[depth];
+                    if (child.Value == label)
+                    {
+                        node = child;
+                        continue;
+                    }
+                    // As in GetKeyCore, save pending writes before switching branches.
+                    Save_GM_nodes_Starting_From(depth);
+                    _generationMap.RemoveBiggerOrEqualThenKey(depth);
+                }
+                var pointer = node.KidsInNode.GetPointerToTheKid(label);
+                if (pointer == null || pointer._IfPointerIsEmpty(DefaultPointerLen)) return null;
+                node = new LTrieGenerationNode(this) { Value = label, Pointer = pointer };
+                node.ReadSelf(false);
+                _generationMap.Add(depth, node);
+            }
+
+            // Several scales can share this branch. An empty node can survive
+            // removal, so only a live row settles a hit. Otherwise request a scan.
+            var kids = node.KidsInNode;
+            if (kids.ContainsKid(key[index]) && GetKey(key, false, true).Exists) return true;
+            for (int label = key[index] & mask; label <= (key[index] | (byte)~mask); label++)
+                if (kids.ContainsKid(label)) return null;
+            return false;
+        }
+
+        // After a successful point lookup on this root, a direct value link
+        // on the common path can only hold the key we just read. A branch,
+        // a different path or an incomplete cache requires a normal lookup.
+        internal bool ShareCachedLeaf(ReadOnlySpan<byte> found, ReadOnlySpan<byte> candidate)
+        {
+            int length = Math.Min(Math.Min(found.Length, candidate.Length), _generationMap.Count());
+            for (int i = 0; i < length; i++)
+            {
+                var node = _generationMap[i];
+                if (found[i] != candidate[i] || (i > 0 && node.Value != found[i - 1]))
+                    return false;
+                if (!node.KidsInNode.IsBranch(found[i], out var pointer))
+                    return pointer != null && !found.SequenceEqual(candidate);
+            }
+            return false;
+        }
+
+        // Use the same first node as a point lookup on this root. Readers with a
+        // committed cache never consult the writer's mutable generation map.
+        internal readonly struct RootChildren
+        {
+            private readonly CommittedReadNode committed;
+            private readonly LTrieKidsInNode kids;
+
+            internal RootChildren(LTrieRootNode root, bool useCache)
+            {
+                if (useCache && root.Tree.CommittedReadNodeCache != null)
+                {
+                    var path = System.Threading.Volatile.Read(ref root._committedReadPathNodes)
+                        ?? root.GrowReadPath(null);
+                    ulong pointer = CommittedReadNode.ReadPointer(root.LinkToZeroNode, 0, root.DefaultPointerLen);
+                    committed = root.GetCommittedReadNode(path, 0, pointer);
+                    return;
+                }
+
+                var map = root._generationMap;
+                if (map.Count() == 0)
+                {
+                    var first = new LTrieGenerationNode(root) { Pointer = root.LinkToZeroNode };
+                    first.ReadSelf(useCache);
+                    map.Add(0, first);
+                }
+                kids = map[0].KidsInNode;
+            }
+
+            internal bool ContainsKid(byte label) => committed != null
+                ? committed.TryGet(label, out _, out _)
+                : kids.ContainsKid(label);
+        }
     }
 }
