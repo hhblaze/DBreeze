@@ -45,17 +45,25 @@ This repository's bundle targets OKF **0.2**, declared in its root `index.md`.
 
 ### Compact production skill: `Documentation/LLM/DBreeze_skill.md`
 
-- Keep this a compact, standalone reference for LLMs using DBreeze in
-  production. Write precise, laconic guidance. Update it whenever functionality
-  changes how a consumer should use DBreeze, including relevant fixes and
-  deprecations.
-- Prefer exact API names, target availability, defaults, short examples, and
-  actionable lifetime, threading, durability, or performance constraints.
-- Edit the existing section; avoid repetition, development history, exhaustive
-  implementation detail, and unsupported performance promises. Put deeper
-  explanations and evidence in OKF while retaining essential usage rules here.
-- Keep examples, API counts, quick-map links, and version claims consistent with
-  the affected public surface. Preserve unrelated user edits.
+- Maintain a self-contained English guide for external applications using the
+  latest released DBreeze package. Assume readers have only the package and
+  this Markdown file. Users of earlier releases are expected to update.
+- Describe public APIs, defaults, target availability, usage techniques, short
+  examples and constraints that change application code or deployment choices.
+  State the current behavior and the action a caller should take.
+- Omit DBreeze release numbers, dates, upgrade and downgrade instructions,
+  historical behavior, fix notes, audit IDs, internal implementation notes,
+  benchmark results and unreleased experiments. Keep that material in OKF
+  and release notes.
+- State the runtime scope once as `.NET 8+`. Avoid framework version lists and
+  repeated version qualifiers. For optional features, name the public API
+  the application's DBreeze assembly must expose.
+- Use only links to headings in this file. Never rely on OKF, repository paths,
+  test helpers, source files, or other documents. Verify each example against
+  the public API available to a package consumer.
+- Update the existing section when a release changes how callers use DBreeze.
+  Verify API counts, signatures, examples, target coverage and navigation.
+  Preserve unrelated user edits.
 
 ## Verify and finish
 

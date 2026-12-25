@@ -34,6 +34,35 @@ namespace DBreeze.Transactions
             }
         }
 
+        // A single, transaction-local reader can reuse decoded data only
+        // across successive searches on the same committed table version.
+        internal SmallWorld<TItem, TDistance>.GraphWalk BeginVectorSearch<TItem, TDistance>(
+            string name, SmallWorld<TItem, TDistance>.Graph graph, int k)
+            where TDistance : IComparable<TDistance>
+        {
+            _transactionUnit.EnsureActive();
+            var session = _vectorTransactionHandler;
+            if (ReadVisibilityScopeModifier_DirtyRead || ReadVisibilityScopeModifier_GenerateNewTableForRead ||
+                graph.Count is < 64 or > 65536 || k > 1024 || graph._bucket.DeletedCount != 0 ||
+                transactionWriteTables.ContainsKey(name) || IsTableReservedForWrite(name) ||
+                !transactionReadTables.TryGetValue(name, out var read) ||
+                !read.Ltrie.CanUseCommittedPointLookup || !read.Ltrie.IsCurrentReadVersion(read.dtTableFixed))
+            {
+                session.LastSearch = null;
+                return null;
+            }
+
+            var walk = session.LastSearch as SmallWorld<TItem, TDistance>.GraphWalk;
+            if (walk == null || !walk.Matches(graph, read.dtTableFixed))
+            {
+                // A single search should not allocate an index for a whole bucket.
+                session.LastSearch = new SmallWorld<TItem, TDistance>.GraphWalk(graph, read.dtTableFixed);
+                return null;
+            }
+            walk.PrepareReader();
+            return walk;
+        }
+
         // A graph worker belongs to this synchronous vector operation. Public
         // Select on that thread would deliberately use a committed snapshot.
         // The writer's trie cursor is mutable: copy the value under the same
@@ -50,7 +79,15 @@ namespace DBreeze.Transactions
                 }
             }
 
-            return Select<byte[], byte[]>(tableName, key).Value;
+            // Vector decoding always needs the whole payload now. Follow the
+            // same read visibility and clean-writer path as Select, eagerly.
+            var source = GetReadTableFromBuffer(tableName, out var root, false,
+                pointLookup: true, out bool writerPoint);
+            if (source == null) return null;
+            var value = writerPoint
+                ? source.GetWriterKeyFromReadRoot(key, (DBreeze.LianaTrie.LTrieRootNode)root, false)
+                : source.GetKey(ref key, root, false);
+            return value.Exists ? value.Value : null;
         }
 
         /// <summary>
@@ -453,7 +490,7 @@ namespace DBreeze.Transactions
                 throw new ArgumentException("The query vector cannot be empty.", nameof(queryVector));
             if (!CosineDistance.AllFinite(queryVector))
                 throw new ArgumentException("Query coordinates must be finite.", nameof(queryVector));
-            var graph = InitVectorTranF<float[]>(tableName, vectorTableParameters);
+            var graph = InitVectorTranF<float[]>(tableName, vectorTableParameters, VectorTran.Access.Search);
             var session = _vectorTransactionHandler;
             var r1 = graph.KNNSearch(queryVector, quantity, clearDistanceCache: true, ignoreDeleted: ignoreDeleted);
             try
@@ -464,7 +501,7 @@ namespace DBreeze.Transactions
             finally
             {
                 // Disposing an old iterator must not flush an abandoned graph.
-                if (session == _vectorTransactionHandler && !session.RequiresRollback)
+                if (session == _vectorTransactionHandler && !session.RequiresRollback && session.IsCurrent(tableName, graph))
                 {
                     session.RequiresRollback = true;
                     graph.Flush();
@@ -488,7 +525,7 @@ namespace DBreeze.Transactions
                 throw new ArgumentException("The query vector cannot be empty.", nameof(queryVector));
             if (!CosineDistance.AllFinite(queryVector))
                 throw new ArgumentException("Query coordinates must be finite.", nameof(queryVector));
-            var graph = InitVectorTranD<double[]>(tableName, vectorTableParameters);
+            var graph = InitVectorTranD<double[]>(tableName, vectorTableParameters, VectorTran.Access.Search);
             var session = _vectorTransactionHandler;
             var r1 = graph.KNNSearch(queryVector, quantity, clearDistanceCache: true, ignoreDeleted: ignoreDeleted);
             try
@@ -499,7 +536,7 @@ namespace DBreeze.Transactions
             finally
             {
                 // Disposing an old iterator must not flush an abandoned graph.
-                if (session == _vectorTransactionHandler && !session.RequiresRollback)
+                if (session == _vectorTransactionHandler && !session.RequiresRollback && session.IsCurrent(tableName, graph))
                 {
                     session.RequiresRollback = true;
                     graph.Flush();

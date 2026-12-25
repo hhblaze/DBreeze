@@ -91,19 +91,7 @@ namespace DBreeze.HNSW
                 {
                     
 #if DBREEZE_VECTOR_CYCLES
-                    var from = departure.Item;
-                    var to = Item;
-                    if (!(from is Array left) || left.Length == 0)
-                        throw new System.IO.InvalidDataException($"Missing HNSW coordinates for ID {departure.ExternalId}.");
-                    if (!(to is Array right) || right.Length == 0)
-                        throw new System.IO.InvalidDataException($"Missing HNSW coordinates for ID {ExternalId}.");
-                    if (left.Length != right.Length)
-                    {
-                        if (Id == -1)
-                            throw new ArgumentException("Query dimension differs from the index.", "queryVector");
-                        throw new System.IO.InvalidDataException("Inconsistent HNSW vector dimensions.");
-                    }
-                    result = Graph._composer._distance(from, to);
+                    result = Measure(departure, departure.Item, Item);
 #else
                     result = this.Graph._composer._distance(departure.Item, this.Item); //Access via graph
 #endif
@@ -113,6 +101,22 @@ namespace DBreeze.HNSW
 
                 return result;
             }
+#if DBREEZE_VECTOR_CYCLES
+            internal TDistance Measure(Node departure, TItem from, TItem to)
+            {
+                if (!(from is Array left) || left.Length == 0)
+                    throw new System.IO.InvalidDataException($"Missing HNSW coordinates for ID {departure.ExternalId}.");
+                if (!(to is Array right) || right.Length == 0)
+                    throw new System.IO.InvalidDataException($"Missing HNSW coordinates for ID {ExternalId}.");
+                if (left.Length != right.Length)
+                {
+                    if (Id == -1)
+                        throw new ArgumentException("Query dimension differs from the index.", "queryVector");
+                    throw new System.IO.InvalidDataException("Inconsistent HNSW vector dimensions.");
+                }
+                return Graph._composer._distance(from, to);
+            }
+#endif
             public int Compare(Node x, Node y)
             {
                 var fromX = this.From(x);
@@ -201,6 +205,12 @@ namespace DBreeze.HNSW
                 {
 #if DBREEZE_VECTOR_CYCLES
                     // The heap consumes its input. Keep the original IDs until pruning is complete.
+                    if (Graph.Walk is { } walk && !ProtectedConnections.ContainsKey(level))
+                    {
+                        walk.Prune(this, levelConnections, newNeighbour, GetM(Graph.Parameters.M, MaxLevel));
+                        Changed = true;
+                        return;
+                    }
                     var candidates = new List<Node>(levelConnections.Count + 1);
                     foreach (int id in levelConnections)
                         candidates.Add(Graph.NodeCache.GetNode(id));
@@ -334,6 +344,10 @@ namespace DBreeze.HNSW
                  * return M nearest elements from C to q
                  */
 
+#if DBREEZE_VECTOR_CYCLES
+                if (Graph.Walk is { } walk)
+                    return walk.Select(this, candidates, GetM(Graph.Parameters.M, MaxLevel));
+#endif
                 IComparer<Node> fartherIsLess = this.Reverse();
                 var candidatesHeap = new BinaryHeap<Node>(candidates, fartherIsLess);
 

@@ -1174,6 +1174,7 @@ namespace DBreeze
                             if (existingOnly)
                                 return null;
                             DbUserTables.UserTableNameIsOk(userTableName);
+                            Engine.DeferredIndexer?.RequireIdle(userTableName);
                             if (restoreSource)
                                 throw new FileNotFoundException("Source table is not registered: " + userTableName);
                         }
@@ -1677,6 +1678,7 @@ namespace DBreeze
 
                 _openTablesHolder.TryGetValue(tableName, out OpenTable openTable);
                 RequireUnused(userTableName, openTable);
+                Engine.DeferredIndexer?.RequireIdle(userTableName);
                 if (openTable != null)
                     CloseForSchemaChange(tableName, openTable);
 
@@ -1805,6 +1807,10 @@ namespace DBreeze
                         "Renaming a table across different storage locations is not supported.");
                 }
 
+                // Check before waiting for an active indexer. A writer still
+                // committing cannot release its usage under this schema lock.
+                Engine.DeferredIndexer?.RequireIdle(oldUserTableName);
+                Engine.DeferredIndexer?.RequireIdle(newUserTableName);
                 _openTablesHolder.TryGetValue(newTableName, out OpenTable destinationOpenTable);
                 RequireUnused(newUserTableName, destinationOpenTable);
 

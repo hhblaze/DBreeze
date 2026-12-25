@@ -25,6 +25,7 @@ namespace DBreeze.LianaTrie
     public class LTrie : ITrie, ITransactable, IDisposable
     {
         internal IStorage Storage;
+        internal DBreeze.Transactions.TransactionUnit BranchWriter;
 
         //Write Root Node, THE ONLY FOR WRITING FUNCTIONS.
         //Reading Functions create every time its own root node
@@ -161,6 +162,8 @@ namespace DBreeze.LianaTrie
 
         internal void DisposeCore(bool reportRemoteFailure)
         {
+            rn?.DiscardBranches();
+            BranchWriter = null;
             _writeState = WriteState.Unavailable;
 
             if (CommittedReadNodeCache != null)
@@ -457,7 +460,8 @@ namespace DBreeze.LianaTrie
                 {
                     // Extending an existing value can move a previously opened slot.
                     // Return the same child that the coordinator will commit.
-                    dit = NestedTablesCoordinator.GetTable(btKey, valueAddress, rootStart, insertTable, offset, rootSize, !insertTable && useCache);
+                    dit = NestedTablesCoordinator.GetTable(btKey, valueAddress, rootStart, insertTable, offset, rootSize,
+                        !insertTable && useCache, expanding && row.Exists && row.ValueFullLength < rootSize);
                     if (dit == null)
                     {
                         dit = new NestedTableInternal(true, masterTrie, rootStart, offset, useCache, parentNestedTable, ref btKey);
@@ -1902,6 +1906,7 @@ namespace DBreeze.LianaTrie
 
         public void TransactionIsFinished(int transactionThreadId)
         {
+            BranchWriter = null;
             //Console.WriteLine("TransactionIsFinished ThreadId: {0}", transactionThreadId);
 
             AdvanceModificationSession();

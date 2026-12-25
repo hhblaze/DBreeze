@@ -44,6 +44,7 @@ namespace DBreeze.DataTypes
         internal bool ParentRemoved;
         internal bool AllocatedSlot;
         internal long ParentVersionAtOpen;
+        internal bool IsDraftAllocation => AllocatedSlot && ParentTrie.IsCurrentReadVersion(ParentVersionAtOpen);
         internal long SlotOffset => _shiftFromValueStart;
 
         internal void BindSlot(long version, bool allocated)
@@ -66,6 +67,10 @@ namespace DBreeze.DataTypes
                 return false;
             var row = parent.GetKey(StructuralKey, true, true);
             if (!row.Exists || row.CheckedRecordPointer.DynamicLength_To_UInt64_BigEndian() != FullValueStart)
+                return true;
+            if (row.ValueStartPointer < 0)
+                row.GetPartialValue(0, 1, true);
+            if (SlotOffset + parent.Storage.TrieSettings.ROOT_SIZE > row.ValueFullLength)
                 return true;
             CheckPublishedParent = false;
             return false;

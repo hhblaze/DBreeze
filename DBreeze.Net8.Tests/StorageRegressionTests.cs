@@ -91,7 +91,22 @@ internal static class StorageRegressionTests
     public static void MemoryRollbackRanges()
     {
         using var config = new DBreezeConfiguration { Storage = DBreezeConfiguration.eStorage.MEMORY };
-        var storage = new StorageLayer("1", new TrieSettings(), config);
+        ExerciseRollbackRanges(new StorageLayer("1", new TrieSettings(), config));
+    }
+
+    public static void DiskRollbackRanges()
+    {
+        string root = CreateFolder("disk-rollback-index");
+        try
+        {
+            using var config = new DBreezeConfiguration { DBreezeDataFolderName = root };
+            ExerciseRollbackRanges(new StorageLayer(Path.Combine(root, "1"), new TrieSettings(), config));
+        }
+        finally { DeleteFolder(root); }
+    }
+
+    private static void ExerciseRollbackRanges(StorageLayer storage)
+    {
         try
         {
             var random = new Random(11);

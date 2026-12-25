@@ -117,7 +117,12 @@ namespace DBreeze.HNSW
                 {
                     var dbNode = new NodeDB
                     {
+#if DBREEZE_VECTOR_CYCLES
+                        // Workers have joined. Biser consumes the list synchronously.
+                        Connections = n.Value.Connections,
+#else
                         Connections = n.Value.Connections.CloneByExpressionTree(),
+#endif
                         ExternalId = n.Value.ExternalId,
                         Id = n.Value.Id,
                         MaxLevel = n.Value.MaxLevel,
@@ -134,10 +139,29 @@ namespace DBreeze.HNSW
                 return changed;
             }
              
+#if DBREEZE_VECTOR_CYCLES
+            // Match ToIndex for the two fixed-width signed key layouts.
+            private static byte[] NodeKey(int bucketId, int nodeId)
+            {
+                var key = new byte[9];
+                key[0] = 2;
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(1), bucketId ^ int.MinValue);
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(5), nodeId ^ int.MinValue);
+                return key;
+            }
+
+            protected static byte[] PointKey(byte prefix, long externalId)
+            {
+                var key = new byte[9];
+                key[0] = prefix;
+                System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(key.AsSpan(1), externalId ^ long.MinValue);
+                return key;
+            }
+#endif
             public NodeDB GetDBNode(int bucketId, int nodeId)
             {
 #if DBREEZE_VECTOR_CYCLES
-                return NodeDB.BiserDecode(tran.ReadVectorValue(TableName, 2.ToIndex(bucketId, nodeId)));
+                return NodeDB.BiserDecode(tran.ReadVectorValue(TableName, NodeKey(bucketId, nodeId)));
 #else
                 var row = tran.Select<byte[], byte[]>(this.TableName, 2.ToIndex(bucketId, nodeId));
                 return NodeDB.BiserDecode(row.Value);
@@ -252,7 +276,7 @@ namespace DBreeze.HNSW
 #if DBREEZE_VECTOR_CYCLES
                     // Preserve historical precedence for files containing several
                     // representations. The seed is a table setting, not in the file.
-                    var bytes = tran.ReadVectorValue(TableName, 5.ToIndex(externalId));
+                    var bytes = tran.ReadVectorValue(TableName, PointKey(5, externalId));
                     if (bytes != null)
                         item = DecompressF(bytes);
                     else if (_tqp != null)
@@ -280,7 +304,7 @@ namespace DBreeze.HNSW
                 if (mode == eTurboQuantMode.MSE)
                 {
 #if DBREEZE_VECTOR_CYCLES
-                    var bytes = tran.ReadVectorValue(TableName, 6.ToIndex(externalId));
+                    var bytes = tran.ReadVectorValue(TableName, PointKey(6, externalId));
                     return bytes == null ? null : DecompressQuantizedMseBitPackF(bytes, _tqp);
 #else
                     var row = tran.Select<byte[], byte[]>(this.TableName, 6.ToIndex(externalId));
@@ -293,7 +317,7 @@ namespace DBreeze.HNSW
                 else if (mode == eTurboQuantMode.InnerProduct)
                 {
 #if DBREEZE_VECTOR_CYCLES
-                    var bytes = tran.ReadVectorValue(TableName, 7.ToIndex(externalId));
+                    var bytes = tran.ReadVectorValue(TableName, PointKey(7, externalId));
                     return bytes == null ? null : DecompressQuantizedProdBitPackF(bytes, _tqp);
 #else
                     var row = tran.Select<byte[], byte[]>(this.TableName, 7.ToIndex(externalId));
@@ -964,7 +988,7 @@ namespace DBreeze.HNSW
                 if (f != null) return f(externalId);
                 if (itemsCache.TryGetValue(externalId, out var item)) return item;
 #if DBREEZE_VECTOR_CYCLES
-                var bytes = tran.ReadVectorValue(TableName, 5.ToIndex(externalId));
+                var bytes = tran.ReadVectorValue(TableName, PointKey(5, externalId));
                 if (bytes == null) return null;
                 item = DecompressD(bytes);
 #else
@@ -1096,6 +1120,9 @@ namespace DBreeze.HNSW
                 m.Connections = decoder.CheckNull() ? null : new System.Collections.Generic.List<System.Collections.Generic.List<System.Int32>>();
                 if (m.Connections != null)
                 {
+#if DBREEZE_VECTOR_CYCLES && DBREEZE_BISER_CURSOR
+                    decoder.GetCollection(decoder.GetIntList, m.Connections, true);
+#else
                     decoder.GetCollection(() => {
                         var pvar1 = decoder.CheckNull() ? null : new System.Collections.Generic.List<System.Int32>();
                         if (pvar1 != null)
@@ -1107,6 +1134,7 @@ namespace DBreeze.HNSW
                         }
                         return pvar1;
                     }, m.Connections, true);
+#endif
                 }
                 m.MaxLevel = decoder.GetInt();
                 m.Id = decoder.GetInt();

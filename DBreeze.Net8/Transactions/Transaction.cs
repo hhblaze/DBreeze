@@ -127,6 +127,9 @@ namespace DBreeze.Transactions
             transactionReadTables.Clear();
             _lastReadTableName = null;
             _lastReadTable = null;
+#if NET6FUNC || NET472
+            _vectorTransactionHandler = null;
+#endif
 
             // Locked transactions may legally be disposed by a finally block running on a
             // different thread. Release the session by its stored owner id, not by current id.
@@ -727,9 +730,16 @@ namespace DBreeze.Transactions
         /// <param name="withFileRecreation">also recreates table file, if true</param>
         public void RemoveAllKeys(string tableName, bool withFileRecreation)
         {
+            EnsureTransactionOwner();
+            RequireIndexMaintenanceReady(tableName);
             LTrie table = GetWriteTableFromBuffer(tableName);
-
+            // Another writer may have committed while we waited for ownership.
+            RequireIndexMaintenanceReady(tableName);
             table.RemoveAll(withFileRecreation);
+            tsh?.ForgetTable(tableName);
+#if NET6FUNC || NET472
+            _vectorTransactionHandler?.ForgetTable(tableName);
+#endif
         }
 
         /// <summary>
@@ -2883,6 +2893,9 @@ namespace DBreeze.Transactions
                 destination = GetRestoreParticipant(tableName, newTableFullPath);
             }
 
+            RequireIndexMaintenanceReady(tableName);
+            if (source != null)
+                RequireIndexMaintenanceReady(source.TableName);
             if (!(destination.Storage is DBreeze.Storage.StorageLayer disk && disk.IsLocalDisk))
                 throw new NotSupportedException("Table replacement requires a local disk destination.");
 
@@ -2895,6 +2908,14 @@ namespace DBreeze.Transactions
                 files.InternalSource = source != null;
                 source?.Storage.Table_Dispose();
                 destination.RestoreFromDisk(files);
+                tsh?.ForgetTable(tableName);
+                if (source != null)
+                    tsh?.ForgetTable(source.TableName);
+#if NET6FUNC || NET472
+                _vectorTransactionHandler?.ForgetTable(tableName);
+                if (source != null)
+                    _vectorTransactionHandler?.ForgetTable(source.TableName);
+#endif
             }
             finally
             {
@@ -2931,8 +2952,19 @@ namespace DBreeze.Transactions
             schema.CloseRestoreSource(name, source, opens, consumed);
         }
 
+        private void RequireIndexMaintenanceReady(string name)
+        {
+#if NET6FUNC || NET472
+            _vectorTransactionHandler?.EnsureUsable();
+#endif
+            if (tsh?.HasEditsFor(name) == true)
+                throw new InvalidOperationException("Commit or roll back WABI edits before changing table: " + name);
+            _transactionUnit.TransactionsCoordinator._engine.DeferredIndexer?.RequireIdle(name);
+        }
+
         private void EnsureReadyForRestore(string name)
         {
+            RequireIndexMaintenanceReady(name);
             if ((transactionWriteTables.TryGetValue(name, out LTrie table) && table.TableIsModified) ||
                 _ownedSorter.HasPendingWrites(name))
                 throw new InvalidOperationException("Commit or roll back pending changes before replacing table: " + name);

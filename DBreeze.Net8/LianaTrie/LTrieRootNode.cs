@@ -15,7 +15,7 @@ using DBreeze.Storage;
 
 namespace DBreeze.LianaTrie
 {
-    public class LTrieRootNode:ITrieRootNode
+    public partial class LTrieRootNode:ITrieRootNode
     {
         public LTrie Tree = null;
         byte[] me = null;
@@ -129,7 +129,7 @@ namespace DBreeze.LianaTrie
             return row;
         }
 
-        private void ReadRootNode()
+        internal void ReadRootNode()
         {            
             me = this.Tree.Cache.RootNodeRead();
 
@@ -208,6 +208,7 @@ namespace DBreeze.LianaTrie
 
         public void TransactionalRollBack()
         {
+            DiscardBranches();
             try
             {
                 this.Tree.Cache.TransactionalRollBack();
@@ -230,6 +231,7 @@ namespace DBreeze.LianaTrie
 
         public void RollBack()
         {
+            DiscardBranches();
            
             try
             {                
@@ -256,6 +258,7 @@ namespace DBreeze.LianaTrie
             try
             {
                 ////rollbak will be done on the level of the tree
+                _turns = 0;
                 this.Save_GM_nodes_Starting_From(0);
 
                 byte[] oldRoot = me;
@@ -280,6 +283,7 @@ namespace DBreeze.LianaTrie
             try
             {
                 
+                _turns = 0;
                 this.Save_GM_nodes_Starting_From(0);             
 
                 byte[] oldRoot = me;
@@ -309,6 +313,7 @@ namespace DBreeze.LianaTrie
 
         public void Save_GM_nodes_Starting_From(int index)
         {
+            DrainBranches();
             //if (_generationMap.Count() == 0)
             //    return;
 
@@ -440,10 +445,6 @@ namespace DBreeze.LianaTrie
             //len can be expanded inside of the algorithm maximum by one
             int len = key.Length;
 
-            bool cleanCheck = true;
-
-
-
             /*Special case key is empty byte[0] */
             if (key.Length == 0)
             {
@@ -457,42 +458,7 @@ namespace DBreeze.LianaTrie
 
             for (int i = 0; i < len; i++)
             {
-                //Getting kid from actual generation map
-
-                if (cleanCheck && i != 0 && _generationMap.ContainsKey(i) && _generationMap[i].Value != key[i - 1])
-                {
-                    cleanCheck = false;
-
-                    //In case if i>0, it's not the first element and we have to compare if there are generation mapsstarting from this point.
-                    //If generationMap[i] exists and it's value not that what we want, we have to clean full in memory generation map as 
-
-                    //Save_node... up to i
-                    Save_GM_nodes_Starting_From(i);
-
-                    //Remove Gen Map starting from... i
-                    _generationMap.RemoveBiggerOrEqualThenKey(i);
-                }
-
-                if (!_generationMap.ContainsKey(i))
-                {
-                    //All ok, for the first generation node        
-
-                    //We read or create generation map
-                    //And add it to the _generationMap
-
-                    gn = new LTrieGenerationNode(this);
-                    gn.Value = key[i - 1];
-                    gn.Pointer = _generationMap[i - 1].KidsInNode.GetPointerToTheKid(key[i - 1]);
-                    //gn.Pointer = _generationMap[i - 1].GetKidPointer(key[i - 1]);
-
-                    _generationMap.Add(i, gn);
-
-                    if (gn.Pointer != null)
-                        gn.ReadSelf(false);
-                    else
-                        gn.Pointer = new byte[DefaultPointerLen];       //!!!!!!!!!!!!! Check if it'S really necessary or we can leave it as null
-                }
-
+                gn = WriterNode(i, key);
 
                 //Generation Node in this trie can have link to kids [0-255] and link to the value.
                 //If Kids>0 && Value Link is not Default Empty Pointer, then this value-link refers to the end of the sentence.
@@ -511,18 +477,18 @@ namespace DBreeze.LianaTrie
 
                     if ((res.KeyOldKid.Length - 1) < i)
                     {
-                        _generationMap[i].SetupKidWithValue((byte)0, true, ref key1, ref val1, true, out WasUpdated, dontUpdateIfExists);
+                        gn.SetupKidWithValue((byte)0, true, ref key1, ref val1, true, out WasUpdated, dontUpdateIfExists);
                     }
                     else
                     {
-                        _generationMap[i].SetupKidWithValue(res.KeyOldKid[i], false, ref key1, ref val1, true, out WasUpdated, dontUpdateIfExists);
+                        gn.SetupKidWithValue(res.KeyOldKid[i], false, ref key1, ref val1, true, out WasUpdated, dontUpdateIfExists);
                     }
 
                 }
 
 
                 //One more only then we setup value, otherwise we bind to the kid, Check Docs in fileDb LtrieSpreadExample1.jpg
-                res = _generationMap[i].SetupKidWithValue(((i == key.Length) ? (byte)0 : key[i]), (i == key.Length), ref key, ref value, false, out WasUpdated, dontUpdateIfExists);
+                res = gn.SetupKidWithValue(((i == key.Length) ? (byte)0 : key[i]), (i == key.Length), ref key, ref value, false, out WasUpdated, dontUpdateIfExists);
 
                 if (!res.IterateFurther)
                 {
@@ -531,6 +497,13 @@ namespace DBreeze.LianaTrie
                 }
                 else
                 {
+                    if (i == key.Length - 2 && res.KeyOldKid == null &&
+                        _branches?.Pending is { } pending &&
+                        pending.TryAppend(gn, key[i], ref key, ref value, out var link))
+                    {
+                        RecordsCount++;
+                        return link;
+                    }
                     //we don't need value on this phase, we can go on further
 
                     //Expanding iteration cycle by one and, on the next iteration cycle we should go out from the loop.
@@ -564,6 +537,7 @@ namespace DBreeze.LianaTrie
 
         internal byte[] AddKeyPartiallyValidated(ref byte[] key, ref byte[] value, uint startIndex, out long valueStartPtr, out bool WasUpdated)
         {
+            DrainBranches();
             WasUpdated = false;
             if (key == null)
             {
@@ -706,6 +680,7 @@ namespace DBreeze.LianaTrie
         /// <param name="withFileRecreation"></param>
         public void RemoveAll(bool withFileRecreation)
         {
+            DiscardBranches();
          
 
             if (!withFileRecreation)
@@ -806,6 +781,33 @@ namespace DBreeze.LianaTrie
             RemoveKeyValidated(ref key, out WasRemoved, retrieveDeletedValue, out deletedValue);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private LTrieGenerationNode WriterNode(int depth, byte[] key)
+        {
+            // A mismatch detaches the entire suffix. Ordered and short writes
+            // normally find their node on the active path.
+            if (_generationMap.ContainsKey(depth))
+            {
+                var current = _generationMap[depth];
+                if (depth == 0 || current.Value == key[depth - 1]) return current;
+                LeaveWriterPath(depth, key[depth - 1]);
+            }
+            return AttachWriterNode(depth, key[depth - 1]);
+        }
+
+        private LTrieGenerationNode AttachWriterNode(int depth, byte label)
+        {
+            var parent = _generationMap[depth - 1];
+            var node = _branches?.Take(parent, label);
+            if (node == null)
+            {
+                node = parent.LoadChild(label);
+                _branches?.Pending?.Attach(parent, node);
+            }
+            _generationMap.Add(depth, node);
+            return node;
+        }
+
         internal void RemoveKeyValidated(ref byte[] key, out bool WasRemoved, bool retrieveDeletedValue, out byte[] deletedValue)
         {
             WasRemoved = false;
@@ -813,97 +815,23 @@ namespace DBreeze.LianaTrie
             if (key == null)
                 return;
 
-            LTrieGenerationNode gn = null;
-
             if (_generationMap.Count() == 0)
             {
-                //Loading it from Link TO ZERO Pointer
-                gn = new LTrieGenerationNode(this);
-                gn.Pointer = this.LinkToZeroNode;
-                //gn.Value=0; - default
-                _generationMap.Add(0, gn);
-
-                gn.ReadSelf(false);
+                var root = new LTrieGenerationNode(this) { Pointer = LinkToZeroNode };
+                _generationMap.Add(0, root);
+                root.ReadSelf(false);
             }
 
-         
-
-            //byte[] key1 = null; //we need it as null
-            //byte[] val1 = null;
-
-            //len can be expanded inside of the algorithm maximum by one
-            int len = key.Length;
-
-            bool cleanCheck = true;
-
-            bool iterateFurther = false;
-                     
-            /*SPECIAL CASE key=byte[0]*/
-            if (key.Length == 0)
+            // An empty key and a key ending at an internal node both use
+            // the node's value slot. A compressed leaf can terminate earlier.
+            for (int i = 0; i <= key.Length; i++)
             {
-                _generationMap[0].RemoveKid((byte)0, true, ref key, out WasRemoved, retrieveDeletedValue, out deletedValue);
-
-                return;
+                var node = WriterNode(i, key);
+                if (!node.RemoveKid(i == key.Length ? (byte)0 : key[i], i == key.Length,
+                    ref key, out WasRemoved, retrieveDeletedValue, out deletedValue))
+                    return;
             }
-            /***************************/
-
-            for (int i = 0; i < len; i++)
-            {
-                //Getting kid from actual generation map
-
-                if (cleanCheck && i != 0 && _generationMap.ContainsKey(i) && _generationMap[i].Value != key[i - 1])
-                {
-                    cleanCheck = false;
-
-                    //In case if i>0, it's not the first element and we have to compare if there are generation mapsstarting from this point.
-                    //If generationMap[i] exists and it's value not that what we want, we have to clean full in memory generation map as 
-
-                    //Save_node... up to i
-                    Save_GM_nodes_Starting_From(i);
-
-                    //Remove Gen Map starting from... i
-                    _generationMap.RemoveBiggerOrEqualThenKey(i);
-                }
-
-                if (!_generationMap.ContainsKey(i))
-                {
-                    //All ok, for the first generation node
-
-                    //We read or create generation map
-                    //And add it to the _generationMap
-
-                    gn = new LTrieGenerationNode(this);
-                    gn.Value = key[i - 1];
-                    gn.Pointer = _generationMap[i - 1].KidsInNode.GetPointerToTheKid(key[i - 1]);
-                    //gn.Pointer = _generationMap[i - 1].GetKidPointer(key[i - 1]);
-
-                    _generationMap.Add(i, gn);
-
-                    if (gn.Pointer != null)
-                        gn.ReadSelf(false);
-                    else
-                        gn.Pointer = new byte[DefaultPointerLen];       //!!!!!!!!!!!!! Check if it'S really necessary or we can leave it as null
-                }
-
-                //Trying to remove as a result we receive information if we should iterate further
-                iterateFurther = _generationMap[i].RemoveKid((i == key.Length) ? (byte)0 : key[i], (i == key.Length), ref key, out WasRemoved, retrieveDeletedValue, out deletedValue);
-
-                if (!iterateFurther)
-                {
-                    break;
-                }
-                else
-                {
-                    if (i == (key.Length - 1))
-                        len++;
-                }
-            }
-
         }
-
-
-
-
 
         //#region "Checking Of Empty Pointer"
 
@@ -1172,6 +1100,7 @@ namespace DBreeze.LianaTrie
         private LTrieRow GetKeyCore(byte[] key, bool useCache, bool ValuesLazyLoadingIsOn,
             bool preserveDirtySuffix)
         {
+            DrainBranches();
             LTrieRow kv = new LTrieRow(this);
 
             kv.Key = key;
@@ -1419,6 +1348,7 @@ namespace DBreeze.LianaTrie
         // match, even if its trailing metadata differs from the requested key.
         internal bool? MatchWriterPrefix(byte[] key, int index, byte mask)
         {
+            DrainBranches();
             if (_generationMap.Count() == 0) return null;
             var node = _generationMap[0];
             for (int i = 0; i < index; i++)

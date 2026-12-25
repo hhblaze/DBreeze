@@ -1795,15 +1795,6 @@
             <param name="WasRemoved">deleted value as byte[] will be here</param>
             <returns></returns>
         </member>
-        <member name="M:DBreeze.LianaTrie.LTrieGenerationNode.TryOverWriteValue(System.Byte[],System.Byte[]@,System.Byte[]@)">
-            <summary>
-            Returns pointer to the newly stored value
-            </summary>
-            <param name="ptr"></param>
-            <param name="value"></param>
-            <param name="fullKey"></param>
-            <returns></returns>
-        </member>
         <member name="M:DBreeze.LianaTrie.LTrieGenerationNode.GetQuantityOfReservationSlots">
             <summary>
             Calculating Quantity of Reservations slots for 0 and 1 Evolutions.
@@ -2206,7 +2197,7 @@
             Transactional Rollback nested
             </summary>
         </member>
-        <member name="M:DBreeze.LianaTrie.NestedTablesCoordinator.GetTable(System.Byte[],System.UInt64,System.Int64,System.Boolean,System.UInt32,System.UInt16,System.Boolean)">
+        <member name="M:DBreeze.LianaTrie.NestedTablesCoordinator.GetTable(System.Byte[],System.UInt64,System.Int64,System.Boolean,System.UInt32,System.UInt16,System.Boolean,System.Boolean)">
             <summary>
             Returns null if table is not in the coordinator, otherwise returns reference to the table
             </summary>
@@ -2363,27 +2354,6 @@
         <member name="F:DBreeze.Storage.FSR._randBuf">
             <summary>
             Random buffer
-            </summary>
-        </member>
-        <member name="T:DBreeze.Storage.FSR.RollbackRecord">
-            <summary>
-            Record in rollback is characterized with
-            </summary>
-        </member>
-        <member name="P:DBreeze.Storage.FSR.RollbackRecord.o">
-            <summary>
-            offset in rollback file
-            </summary>
-        </member>
-        <member name="P:DBreeze.Storage.FSR.RollbackRecord.l">
-            <summary>
-            Length in rollback file
-            </summary>
-        </member>
-        <member name="F:DBreeze.Storage.FSR._rollbackCache">
-            <summary>
-            Rollback cache
-            Key is offset in data file, value is corresponding offset and length in rollback file
             </summary>
         </member>
         <member name="F:DBreeze.Storage.FSR.maxRandomBufferSize">
@@ -7590,24 +7560,6 @@
             <param name="vector"></param>
             <returns></returns>
         </member>
-        <member name="T:DBreeze.HNSW.TurboQuantCodebooks">
-            <summary>
-            Precomputed Lloyd-Max optimal codebooks for Beta distribution (scaled/shifted).
-            Centroids stored as multiples of 1/sqrt(d) for fast scaling.
-            Automatically generates complete 2^b length arrays upon initialization to avoid truncated boundaries.
-            </summary>
-        </member>
-        <member name="M:DBreeze.HNSW.TurboQuantCodebooks.ComputeLloydMaxEmpirical(System.Int32)">
-            <summary>
-            Computes exact optimal continuous Lloyd-Max centroids for N(0,1) via K-Means
-            ensuring length is perfectly 2^b for high bit-widths.
-            </summary>
-        </member>
-        <member name="T:DBreeze.HNSW.XorShiftRng">
-            <summary>
-            Deterministic xorshift64* PRNG optimized to cache normal generations natively.
-            </summary>
-        </member>
         <member name="T:DBreeze.HNSW.SmallWorld`2">
             <summary>
             <see href="https://arxiv.org/abs/1603.09320">Hierarchical Navigable Small World Graphs</see>.
@@ -8198,6 +8150,24 @@
             <param name="entryPoint">The entry point.</param>
             <param name="level">The level of the graph where to run BFS.</param>
             <param name="visitAction">The action to perform on each node.</param>
+        </member>
+        <member name="T:DBreeze.HNSW.TurboQuantCodebooks">
+            <summary>
+            Precomputed Lloyd-Max optimal codebooks for Beta distribution (scaled/shifted).
+            Centroids stored as multiples of 1/sqrt(d) for fast scaling.
+            Automatically generates complete 2^b length arrays upon initialization to avoid truncated boundaries.
+            </summary>
+        </member>
+        <member name="M:DBreeze.HNSW.TurboQuantCodebooks.ComputeLloydMaxEmpirical(System.Int32)">
+            <summary>
+            Computes exact optimal continuous Lloyd-Max centroids for N(0,1) via K-Means
+            ensuring length is perfectly 2^b for high bit-widths.
+            </summary>
+        </member>
+        <member name="T:DBreeze.HNSW.XorShiftRng">
+            <summary>
+            Deterministic xorshift64* PRNG optimized to cache normal generations natively.
+            </summary>
         </member>
         <member name="T:DBreeze.HNSW.ReverseComparer`1">
             <summary>

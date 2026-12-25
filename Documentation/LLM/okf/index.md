@@ -8,6 +8,14 @@ Implementation knowledge maintained with DBreeze changes, following the
 Repository workflow: [AGENTS.md](../../../AGENTS.md).
 Compact production usage: [DBreeze skill](../DBreeze_skill.md).
 
+## Releases
+
+- [DBreeze 1.147.2026.1224](audit-1.147.md) — HNSW writer ownership after a search, diagnostics for existing graphs and compatibility with 1.146.
+
+- [DBreeze 1.146.2026.1224](audit-1.146.md) — deferred WABI tasks during table maintenance, HNSW clear, file exchange and measurements.
+
+- [DBreeze 1.145](release-1.145.md) — local recovery, nested parent replacement and offline registration in .NET 8 and .NET 11.
+
 ## Transactions
 
 - [Read-modify-write synchronization](transaction-read-modify-write.md) - Prevent lost updates by reserving tables before dependent reads, even for one table.
@@ -26,6 +34,11 @@ Compact production usage: [DBreeze skill](../DBreeze_skill.md).
 
 ## Compatibility audits
 
+- [1.148. Построение графа и поиск Top-10](net8-audit/hnsw-148.md) — скорость по режимам хранения, выделения памяти, точность и обмен графами.
+
+- [1.148. Крупная запись и случайные изменения](net8-audit/random-insert-148.md#крупная-запись-и-случайные-изменения) — загрузка 10 и 20 млн строк, индекс отката, пакетные фиксации и тесты совместимости.
+- [RI-147 и RI-147B. Кандидат 1.148 и короткие транзакции](net8-audit/random-insert-148.md) — кеш ветвей, перезапись, память и проверка совместимости с 1.147.
+- [RI-147. Случайная вставка в 1.147](net8-audit/findings/random-insert-147.md) — стоимость смены ветвей, обновления, память длинной транзакции и модель кеша.
 - [Платформы DBreeze.Net8](net8-audit/platforms.md) — проверенные среды, перенос файлов и особенности публикации.
 - [Аудит совместимости DBreeze .NET 8](net8-audit/index.md) — контекст, реестр решений, файлы и разбор наблюдений на русском языке.
 

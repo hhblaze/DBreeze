@@ -1271,7 +1271,7 @@ namespace DBreeze.LianaTrie
         public byte[] ReadKey(bool useCache, byte[] pointer)
         {
             if (!useCache)
-                return ReadUncommittedKey(pointer);
+                return ReadUncommittedKey(pointer, out _);
             return ReadKey(useCache, pointer, out _, out _, out _);
         }
 
@@ -1286,10 +1286,10 @@ namespace DBreeze.LianaTrie
 
         // Insert/update only needs the existing key. Do not make the writer
         // pay for value metadata and a committed-view epoch it cannot use.
-        private byte[] ReadUncommittedKey(byte[] pointer)
+        internal byte[] ReadUncommittedKey(byte[] pointer, out byte[] data)
         {
             long record = checked((long)pointer.DynamicLength_To_UInt64_BigEndian());
-            byte[] data = Trie.Storage.Table_Read(false, record, 111);
+            data = Trie.Storage.Table_Read(false, record, 111);
             int headerSize = data[0] == 0 ? 7 : data[0] == 1 ? 11 : 0;
             if (headerSize == 0)
                 return null;

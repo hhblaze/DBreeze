@@ -584,6 +584,7 @@ namespace DBreeze.Transactions
                     //TODO  -   THIS TABLE LTrie must be Interfaced
                     //Telling to the table that transactionThreadId Thread will modify it
                     tbl.ModificationThreadId(transactionThreadId);
+                    tbl.BranchWriter = owner;
 
                 }
                 catch (Exception error) when ((restoreSource && error is System.IO.FileNotFoundException or System.IO.InvalidDataException)
@@ -747,6 +748,9 @@ namespace DBreeze.Transactions
                 try
                 {
                     journal.FinishGroup(number, queue);
+                    // Publish while still owning every participant and the queue.
+                    if (queue != null)
+                        indexer.TrackCommittedText(pending);
                 }
                 catch (OperationCanceledException) when (queue == null) { throw; }
                 catch

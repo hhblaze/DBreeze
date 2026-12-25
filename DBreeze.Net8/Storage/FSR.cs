@@ -37,26 +37,7 @@ namespace DBreeze.Storage
         /// </summary>
         readonly BufferedWriteSet _randBuf = new BufferedWriteSet();
 
-        /// <summary>
-        /// Record in rollback is characterized with
-        /// </summary>
-        class RollbackRecord
-        {
-            /// <summary>
-            /// offset in rollback file
-            /// </summary>
-            public long o { get; set; }
-            /// <summary>
-            /// Length in rollback file
-            /// </summary>
-            public int l { get; set; }
-        }
-
-        /// <summary>
-        /// Rollback cache
-        /// Key is offset in data file, value is corresponding offset and length in rollback file
-        /// </summary>
-        readonly SortedList<long, RollbackRecord> _rollbackCache = new SortedList<long, RollbackRecord>();
+        readonly RollbackIndex _rollbackCache = new();
 
         /// <summary>
         /// Random buffer maximal size before flush
@@ -460,8 +441,6 @@ namespace DBreeze.Storage
                     //no flush here
                 }
 
-                eofData = _physicalDataLength;
-
                 long markerLength = independent
                     ? IndependentWindowsLength(_fsRollbackHelper.SafeFileHandle, _fsRollbackHelper.Name)
                     : GetLength(_fsRollbackHelper);
@@ -476,7 +455,8 @@ namespace DBreeze.Storage
                         ScheduleRollbackCleanup(cleanup);
                 }
 
-
+                // Startup recovery can extend the data file beyond the initial root.
+                eofData = _physicalDataLength;
                 Volatile.Write(ref _storageFixTimeTicks, DateTime.UtcNow.Ticks);
                 InvalidateCommittedMappedView();
             }
@@ -1348,7 +1328,11 @@ namespace DBreeze.Storage
                 // Bound pending ranges, while charging every write to the byte limit.
                 // Direct storage clients and backup retain their original flush points.
                 int pending = _countPendingSegments ? _randBuf.Count : _randBuf.WriteOperations;
-                if (usedBufferSize >= maxRandomBufferSize || pending > maxRandomElementsCount)
+                // Once thousands of distinct before-images are on file, group
+                // more small writes per durable marker. Keep the byte cap.
+                int limit = _countPendingSegments && _rollbackCache.Count >= 4096
+                    ? 4096 : maxRandomElementsCount;
+                if (usedBufferSize >= maxRandomBufferSize || pending > limit)
                     FlushRandomBuffer();
             }
         }
@@ -1497,40 +1481,19 @@ namespace DBreeze.Storage
 
             while (cursor < end)
             {
-                IList<long> keys = _rollbackCache.Keys;
-                int low = 0;
-                int high = keys.Count;
-                while (low < high)
+                _rollbackCache.Seek(cursor, out int page, out int slot);
+                long nextCoveredStart = end;
+                if (_rollbackCache.Get(page, slot, out var saved))
                 {
-                    int middle = low + ((high - low) >> 1);
-                    if (keys[middle] < cursor)
-                        low = middle + 1;
-                    else
-                        high = middle;
-                }
-
-                int index = low;
-                if (index > 0)
-                {
-                    long precedingStart = keys[index - 1];
-                    long precedingEnd = checked(precedingStart + _rollbackCache.Values[index - 1].l);
-                    if (precedingEnd > cursor)
+                    if (saved.Offset <= cursor)
                     {
-                        cursor = precedingEnd < end ? precedingEnd : end;
+                        cursor = saved.End;
                         continue;
                     }
+                    nextCoveredStart = Math.Min(end, saved.Offset);
                 }
 
-                if (index < keys.Count && keys[index] == cursor)
-                {
-                    long coveredEnd = checked(cursor + _rollbackCache.Values[index].l);
-                    cursor = coveredEnd < end ? coveredEnd : end;
-                    continue;
-                }
-
-                long nextCoveredStart = index < keys.Count && keys[index] < end ? keys[index] : end;
-                int uncoveredLength = checked((int)(nextCoveredStart - cursor));
-                AppendRollbackRecord(cursor, uncoveredLength);
+                AppendRollbackRecord(cursor, checked((int)(nextCoveredStart - cursor)), page, slot);
                 appended = true;
                 cursor = nextCoveredStart;
             }
@@ -1538,7 +1501,7 @@ namespace DBreeze.Storage
             return appended;
         }
 
-        private void AppendRollbackRecord(long dataOffset, int length)
+        private void AppendRollbackRecord(long dataOffset, int length, int page, int slot)
         {
             int headerLength = 1 + DefaultPointerLen + 4;
             byte[] record = GC.AllocateUninitializedArray<byte>(checked(headerLength + length));
@@ -1567,7 +1530,7 @@ namespace DBreeze.Storage
             if (_backupIsActive)
                 _configuration.Backup.WriteBackupElement(ulFileName, 1, recordOffset, record);
 
-            _rollbackCache.Add(dataOffset, new RollbackRecord { o = recordOffset + headerLength, l = length });
+            _rollbackCache.Insert(page, slot, new RollbackRecord(dataOffset, recordOffset + headerLength, length));
             eofRollback = checked(recordOffset + record.Length);
         }
 
@@ -1885,16 +1848,17 @@ namespace DBreeze.Storage
                     ReadExactlyAt(_fsData, committed, 0, committed.Length, offset);
                 }
 
-                foreach (KeyValuePair<long, RollbackRecord> rollback in _rollbackCache)
+                if (_rollbackCache.Count != 0)
                 {
-                    long rollbackEnd = rollback.Key + rollback.Value.l;
-                    long resultEnd = offset + committed.Length;
-                    if (rollback.Key >= resultEnd || rollbackEnd <= offset)
-                        continue;
-
-                    byte[] rollbackData = GC.AllocateUninitializedArray<byte>(rollback.Value.l);
-                    ReadExactlyAt(_fsRollback, rollbackData, 0, rollbackData.Length, rollback.Value.o);
-                    CopyIntersection(rollback.Key, rollbackData, offset, committed);
+                    long end = offset + committed.Length;
+                    _rollbackCache.Seek(offset, out int page, out int slot);
+                    while (_rollbackCache.Next(ref page, ref slot, out var rollback) && rollback.Offset < end)
+                    {
+                        long start = Math.Max(offset, rollback.Offset);
+                        int length = (int)(Math.Min(end, rollback.End) - start);
+                        ReadExactlyAt(_fsRollback, committed, (int)(start - offset), length,
+                            rollback.JournalOffset + (start - rollback.Offset));
+                    }
                 }
 
                 return committed;
@@ -2062,19 +2026,6 @@ namespace DBreeze.Storage
                 return 0;
             long available = length - offset;
             return available < count ? (int)available : count;
-        }
-
-        private static void CopyIntersection(long sourceOffset, byte[] source, long destinationOffset, byte[] destination)
-        {
-            long sourceEnd = sourceOffset + source.Length;
-            long destinationEnd = destinationOffset + destination.Length;
-            long copyStart = Math.Max(sourceOffset, destinationOffset);
-            long copyEnd = Math.Min(sourceEnd, destinationEnd);
-            if (copyStart >= copyEnd)
-                return;
-
-            Buffer.BlockCopy(source, (int)(copyStart - sourceOffset), destination,
-                (int)(copyStart - destinationOffset), (int)(copyEnd - copyStart));
         }
 
         private void OverlayRandomBuffer(long offset, byte[] destination)
@@ -2472,14 +2423,15 @@ namespace DBreeze.Storage
             if (_rollbackCache.Count == 0)
                 return;
 
-            foreach (KeyValuePair<long, RollbackRecord> rollback in _rollbackCache)
+            int page = 0, slot = 0;
+            while (_rollbackCache.Next(ref page, ref slot, out var rollback))
             {
-                byte[] rollbackData = GC.AllocateUninitializedArray<byte>(rollback.Value.l);
-                ReadExactlyAt(_fsRollback, rollbackData, 0, rollbackData.Length, rollback.Value.o);
-                WriteDataAt(rollbackData, 0, rollbackData.Length, rollback.Key);
+                byte[] rollbackData = GC.AllocateUninitializedArray<byte>(rollback.Length);
+                ReadExactlyAt(_fsRollback, rollbackData, 0, rollbackData.Length, rollback.JournalOffset);
+                WriteDataAt(rollbackData, 0, rollbackData.Length, rollback.Offset);
 
                 if (_backupIsActive)
-                    _configuration.Backup.WriteBackupElement(ulFileName, 0, rollback.Key, rollbackData);
+                    _configuration.Backup.WriteBackupElement(ulFileName, 0, rollback.Offset, rollbackData);
             }
 
             FlushFile(_fsData);

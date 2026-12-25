@@ -24,6 +24,21 @@ namespace DBreeze.Utils
 
             private bool GetDigit(out ulong value) => cursor.TryReadDigit(out value);
 
+            // The common dense adjacency list has no per-element callback.
+            // Read the same bounded collection and signed values as GetCollection.
+            internal List<int> GetIntList()
+            {
+                if (CheckNull()) return null;
+                if (!cursor.TryOpenCollection(true, out var resume)) return new List<int>();
+                try
+                {
+                    var items = new List<int>(Math.Min(32, cursor.Remaining));
+                    while (cursor.Remaining != 0) items.Add(GetInt());
+                    return items;
+                }
+                finally { cursor = resume; }
+            }
+
             private bool MissingOrNull()
             {
                 if (!GetDigit(out ulong marker) || marker == 1) return true;

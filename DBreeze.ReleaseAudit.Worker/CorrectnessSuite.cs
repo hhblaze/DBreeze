@@ -456,8 +456,21 @@ namespace DBreeze.ReleaseAudit.Worker
             Attempt(failures, delegate { using (Transaction t = engine.GetTransaction()) { c.Execute(mode, M(c, TransactionType, "VectorsRemove", 3, null), "VectorsRemove<TVector>/double", delegate { t.VectorsRemove<double[]>("vectors-d", new List<long> { 14 }, null); }); t.Commit(); } });
             Attempt(failures, delegate
             {
+#if NET8_HOST
+                // The modern engine stores normalized copies. Compute the expected
+                // coordinates independently of whether a writer mutates its input.
+                var expectedF = new List<(long, float[])>(floats);
+                var expectedD = new List<(long, double[])>(doubles);
+                float f = 0.7f / (float)Math.Sqrt(0.7f * 0.7f + 0.7f * 0.7f);
+                double d = 0.7d / Math.Sqrt(0.7d * 0.7d + 0.7d * 0.7d);
+                expectedF[3] = (4L, new float[] { f, f, 0f });
+                expectedD[3] = (14L, new double[] { d, d, 0d });
+                EnsureVectorItems(expectedF, allF, "float");
+                EnsureVectorItems(expectedD, allD, "double");
+#else
                 EnsureVectorItems(floats, allF, "float");
                 EnsureVectorItems(doubles, allD, "double");
+#endif
                 using (Transaction t = engine.GetTransaction())
                 {
                     EnsureIds(new long[] { 1, 2, 3 }, t.VectorsGetAll<float[]>("vectors-f", null, true).Select(delegate((long, float[]) item) { return item.Item1; }), "float active");

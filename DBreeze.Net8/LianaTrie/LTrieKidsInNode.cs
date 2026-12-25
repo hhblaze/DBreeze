@@ -333,18 +333,11 @@ namespace DBreeze.LianaTrie
         /// <returns></returns>
         public int ParseKids(ref byte[] bKids)
         {
-            if (bKids != null)
-            {
-                //Flag becomes false, telling that this value is not new.
-                AllowSave = false;
-            }
-
-
-            //////if ((bKids.Length / 7 * 7 + 5) != bKids.Length)
-            //////{
-
-            //////    System.Diagnostics.Debug.WriteLine("Laja");
-            //////}
+            // A stored node contains its value pointer and whole child slots.
+            if (bKids == null || bKids.Length < DefaultPointerLength ||
+                (bKids.Length - DefaultPointerLength) % (2 + DefaultPointerLength) != 0)
+                throw new System.IO.InvalidDataException("Incomplete DBreeze trie node.");
+            AllowSave = false;
             //Quantity reservation slots
             int qrs = 0;
 

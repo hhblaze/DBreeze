@@ -4,7 +4,7 @@
 
 # DBreeze Database
 
-![DBreeze build](https://img.shields.io/badge/DBreeze%20build-1.144%20production-9933FF.svg)
+![DBreeze build](https://img.shields.io/badge/DBreeze%20build-1.148%20production-9933FF.svg)
 [![License](https://img.shields.io/badge/License-BSD%203,%20FOSS-FC0574.svg)](https://github.com/hhblaze/DBreeze/blob/master/LICENSE)
 ![Roadmap](https://img.shields.io/badge/Roadmap-completed-33CC33.svg)
 [![NuGet downloads](https://img.shields.io/nuget/dt/DBreeze?color=blue&label=Nuget%20downloads)](https://www.nuget.org/packages/DBreeze/)
@@ -36,7 +36,7 @@ Its homepage is http://dbreeze.tiesky.com or https://github.com/hhblaze/DBreeze
 - <a href='https://github.com/hhblaze/DBreeze/raw/master/Documentation/_DBreeze.Documentation.actual.pdf' target="_blank">Documentation (PDF, actual)</a>
 - <a href='https://docs.google.com/document/pub?id=1IFkXoX3Tc2zHNAQN9EmGSXZGbQabMrWmpmVxFsLxLsw' target="_blank">Documentation (HTML, actual)</a>
 - <a href = 'https://github.com/hhblaze/DBreeze/blob/master/Documentation/LLM/DBreeze_skill.md'  target='_blank'>DBreeze_skill.md (LLM Agents Documentation, markdown, actual)</a> 
-- <a href='https://github.com/hhblaze/DBreeze/blob/master/Documentation/Audit/DBreeze_vs_SQLite_v1.html' target="_blank">Benchmark DBreeze vs SQLite (HTML, actual)</a>
+- <a href='https://github.com/hhblaze/DBreeze/blob/master/Documentation/Audit/windows-dbreeze-sqlite-1.148-v2-en.md' target="_blank">Benchmark DBreeze .NET 1.148 vs. SQLite 3.55.0</a>
 - <a href='https://docs.google.com/document/pub?id=1r1l940w4Z5p_6ntEkMTkjCWwbOQtJNr40Pq8wqI6g4o' target="_blank">Release notes</a>
 - <a href='https://docs.google.com/document/pub?id=188hY76go8bB2tSyQYoN0NMIJbMEuCOxYXNKZs_sEcpo' target="_blank">DBreeze tuning advices</a>
 - <a href='https://github.com/hhblaze/DBreeze/issues?utf8=%E2%9C%93&q=label%3Aquestion%20' target="_blank">Discussion on the forum </a>

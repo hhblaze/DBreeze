@@ -32,8 +32,24 @@ namespace DBreeze.HNSW
         // A failed graph mutation may have written part of a batch to the
         // transaction. Only a rollback may discard this state.
         internal bool RequiresRollback;
+        internal object LastSearch;
 
-        internal enum Access { Metadata, Coordinates, Insert }
+        // The two coordinate views can share a metadata owner. Retire both
+        // without losing dirty graphs for other tables in the transaction.
+        internal void ForgetTable(string name)
+        {
+            LastSearch = null;
+            dF.Remove(name);
+            dD.Remove(name);
+        }
+
+        internal bool IsCurrent(string name, SmallWorld<float[], float>.Composer graph) =>
+            dF.TryGetValue(name, out var current) && ReferenceEquals(graph, current);
+
+        internal bool IsCurrent(string name, SmallWorld<double[], double>.Composer graph) =>
+            dD.TryGetValue(name, out var current) && ReferenceEquals(graph, current);
+
+        internal enum Access { Metadata, Coordinates, Insert, Search }
 
         private static void CheckCapacity(int size)
         {
@@ -52,6 +68,7 @@ namespace DBreeze.HNSW
         {
 #if DBREEZE_VECTOR_CYCLES
             EnsureUsable();
+            LastSearch = null;
             RequiresRollback = true;
 #endif
             foreach (var el in dF)
@@ -70,6 +87,7 @@ namespace DBreeze.HNSW
             )
         {//executed from the lock
 #if DBREEZE_VECTOR_CYCLES
+            if (access != Access.Search) LastSearch = null;
             bool bound = dF.TryGetValue(tableName, out var graph);
             if (access == Access.Insert && (bound || vectorTableParameters != null))
                 CheckCapacity(bound ? graph.MaxItemsInBucket : vectorTableParameters.BucketSize);
@@ -175,6 +193,7 @@ namespace DBreeze.HNSW
         {//executed from the lock
 
 #if DBREEZE_VECTOR_CYCLES
+            if (access != Access.Search) LastSearch = null;
             bool bound = dD.TryGetValue(tableName, out var graph);
             if (access == Access.Insert && (bound || vectorTableParameters != null))
                 CheckCapacity(bound ? graph.MaxItemsInBucket : vectorTableParameters.BucketSize);

@@ -115,8 +115,36 @@ namespace DBreeze.HNSW
             }
         }
 
+#if DBREEZE_VECTOR_CYCLES
+        // The trailer is a bounded size hint only. Read to the end through
+        // GZipStream, including its checksum checks. A different length (e.g.
+        // concatenated members) goes through the original streaming path.
+        private static bool TryReadVector<T>(byte[] data, out T[] result) where T : unmanaged
+        {
+            result = null;
+            if (data == null || data.Length < 18) return false;
+            int bytes = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(data.Length - 4));
+            int width = System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+            if (bytes <= 0 || bytes > 65536 || bytes % width != 0) return false;
+            using var input = new MemoryStream(data, writable: false);
+            using var gzip = new GZipStream(input, CompressionMode.Decompress);
+            result = new T[bytes / width];
+            var remaining = System.Runtime.InteropServices.MemoryMarshal.AsBytes(result.AsSpan());
+            while (!remaining.IsEmpty)
+            {
+                int read = gzip.Read(remaining);
+                if (read == 0) return false;
+                remaining = remaining.Slice(read);
+            }
+            return gzip.ReadByte() == -1;
+        }
+#endif
+
         public static float[] DecompressF(byte[] compressedData)
         {
+#if DBREEZE_VECTOR_CYCLES
+            if (TryReadVector(compressedData, out float[] vector)) return vector;
+#endif
             using (var inputStream = new MemoryStream(compressedData))
             using (var decompressionStream = new GZipStream(inputStream, CompressionMode.Decompress))
             using (var outputStream = new MemoryStream())
@@ -164,6 +192,9 @@ namespace DBreeze.HNSW
 
         public static double[] DecompressD(byte[] compressedData)
         {
+#if DBREEZE_VECTOR_CYCLES
+            if (TryReadVector(compressedData, out double[] vector)) return vector;
+#endif
             using (var inputStream = new MemoryStream(compressedData))
             using (var decompressionStream = new GZipStream(inputStream, CompressionMode.Decompress))
             using (var outputStream = new MemoryStream())

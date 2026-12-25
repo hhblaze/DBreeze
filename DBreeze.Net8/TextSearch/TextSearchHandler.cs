@@ -52,6 +52,8 @@ namespace DBreeze.TextSearch
         internal class ITS
         {
             public HashSet<int> ChangedDocIds = new HashSet<int>();
+            internal int QueueRows;
+            internal bool AlreadyIndexed;
 
             /// <summary>
             /// External document index to internal - 1. Key byte, Value NestedTable
@@ -432,6 +434,13 @@ namespace DBreeze.TextSearch
             itbls.Clear();
         }
 
+        // Even a no-op text edit can leave writable nested slots cached.
+        internal void ForgetTable(string name) => itbls.Remove(name);
+
+        internal bool HasEditsFor(string name) =>
+            defferedDocIds.ContainsKey(name) ||
+            (itbls.TryGetValue(name, out var table) && table.ChangedDocIds.Count != 0);
+
         internal Dictionary<string, HashSet<uint>> PendingText =>
             defferedDocIds.Count == 0 ? null : defferedDocIds;
 
@@ -493,6 +502,8 @@ namespace DBreeze.TextSearch
                 ITS its = tbl.Value;
                 if (its.srch == null)   //Can be instantiated in insert procedure, depending how we use indexer
                 {
+                    if (its.AlreadyIndexed)
+                        continue;
                     its.srch = itran.InsertTable<byte>(tbl.Key, 3, 0);
                     its.srch.ValuesLazyLoadingIsOn = false;
                 }
@@ -691,6 +702,40 @@ namespace DBreeze.TextSearch
                 itran.Insert<byte, byte[]>(tbl.Key, 4, btUdtStart);
 
             }//eo foreach tablesToIndex            
+        }
+
+        internal static void CheckRecoveredTask(Transaction tx, string name, ITS table)
+        {
+            // The worker has synchronized the entire batch. Check the two ID
+            // mappings and the local marker before acquiring any writable slot.
+            var reverse = tx.SelectTable<byte>(name, 2, 0);
+            var forward = tx.SelectTable<byte>(name, 1, 0);
+            var searchables = tx.SelectTable<byte>(name, 3, 0);
+            bool pending = false;
+            foreach (int id in table.ChangedDocIds)
+            {
+                byte[] external = reverse.Select<int, byte[]>(id).Value;
+                if (external == null || forward.Select<byte[], int>(external).Value != id)
+                    throw new TextDeferredIndexer.UnboundTaskException(name);
+                if (searchables.Select<byte[], byte[]>(CreateSearchablesKey(id, 1)).Exists)
+                    pending = true;
+                else if (!searchables.Select<byte[], byte[]>(CreateSearchablesKey(id, 0)).Exists)
+                    throw new TextDeferredIndexer.UnboundTaskException(name);
+            }
+            if (pending)
+            {
+                CheckIndexSlot(tx, name, 10);
+                CheckIndexSlot(tx, name, 20);
+            }
+            table.AlreadyIndexed = !pending;
+        }
+
+        private static void CheckIndexSlot(Transaction tx, string name, byte key)
+        {
+            var row = tx.Select<byte, byte[]>(name, key);
+            const int size = Storage.TrieSettings.DefaultRootSize;
+            if (row.Exists && row.GetValuePart(0, size)?.Length != size)
+                throw new TextDeferredIndexer.UnboundTaskException(name);
         }
 
         static byte[] CreateSearchablesKey(int documentId, byte marker)

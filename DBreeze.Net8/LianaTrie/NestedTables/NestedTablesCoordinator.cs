@@ -87,13 +87,11 @@ namespace DBreeze.LianaTrie
                 if (committedRead && _removedParents != null && _removedParents.TryGetValue(key, out var removed))
                 {
                     var first = removed.Values.GetEnumerator();
-                    if (first.MoveNext() && first.Current.FullValueStart == fullValueStart)
-                    {
-                        nestedTable.BindIdentity(fullValueStart, first.Current.StructuralKey);
-                        nestedTable.ParentRemoved = true;
-                        removed.Add(rootStart, nestedTable);
-                        return;
-                    }
+                    nestedTable.BindIdentity(fullValueStart, first.MoveNext()
+                        ? first.Current.StructuralKey : (byte[])key.Clone());
+                    nestedTable.ParentRemoved = true;
+                    removed.Add(rootStart, nestedTable);
+                    return;
                 }
 
                 if (committedRead && _renameHistory != null &&
@@ -587,7 +585,7 @@ namespace DBreeze.LianaTrie
         /// <summary>
         /// Returns null if table is not in the coordinator, otherwise returns reference to the table
         /// </summary>
-        internal NestedTableInternal GetTable(byte[] key, ulong fullValueStart, long rootStart, bool forWrite, uint offset, ushort rootSize, bool committedRead)
+        internal NestedTableInternal GetTable(byte[] key, ulong fullValueStart, long rootStart, bool forWrite, uint offset, ushort rootSize, bool committedRead, bool startsNewSlots)
         {
             if (forWrite)
                 Sync_NestedTables.EnterWriteLock();
@@ -595,6 +593,18 @@ namespace DBreeze.LianaTrie
                 Sync_NestedTables.EnterReadLock();
             try
             {
+                // A value shorter than one root cannot own any of the published
+                // slots. A reader can arrive before or after this first extension.
+                // Keep its parent distinct even when the record address is reused.
+                if (startsNewSlots)
+                {
+                    if (_nestedTblsViaKeys.TryGetValue(key, out ulong priorAddress))
+                        RemoveParent(key, priorAddress);
+                    _removedParents ??= new(ByteArrayEqualityComparer.Instance);
+                    if (!_removedParents.ContainsKey(key))
+                        _removedParents.Add((byte[])key.Clone(), new());
+                }
+
                 // A rollback can restore the old row address. A subsequent move must
                 // follow the writer's current row, not a previous draft or a reader.
                 if (forWrite && _nestedTblsViaKeys.TryGetValue(key, out ulong previous) && previous != fullValueStart)
@@ -603,9 +613,9 @@ namespace DBreeze.LianaTrie
                 // A concurrent reader can still be on the committed record
                 // while the writer has unlinked it or is building a replacement.
                 if (committedRead && _removedParents != null &&
-                    _removedParents.TryGetValue(key, out var removed) &&
-                    removed.TryGetValue(rootStart, out var pending) && pending.FullValueStart == fullValueStart)
-                    return pending;
+                    _removedParents.TryGetValue(key, out var removed))
+                    return removed.TryGetValue(rootStart, out var pending) &&
+                        pending.FullValueStart == fullValueStart ? pending : null;
 
                 if (committedRead && _renameHistory != null &&
                     _renameHistory.TryGetValue(fullValueStart, out var history))
@@ -904,13 +914,19 @@ namespace DBreeze.LianaTrie
             if (!entries.MoveNext())
                 return;
             bool remember = _removedParents.TryAdd(moved?.Key ?? entries.Current.StructuralKey, group);
-            do
+            // Only published slots can be restored. An empty group still
+            // separates late readers from the next draft with the same key.
+            foreach (var (root, child) in group)
             {
-                if (remember)
-                    entries.Current.ParentRemoved = true;
+                if (remember && !child.IsDraftAllocation)
+                    child.ParentRemoved = true;
                 else
-                    Retire(entries.Current); // replacement deleted in the same cycle
-            } while (entries.MoveNext());
+                {
+                    if (remember)
+                        group.Remove(root);
+                    Retire(child);
+                }
+            }
         }
 
         public void Remove(ref byte[] key)
@@ -1054,6 +1070,10 @@ namespace DBreeze.LianaTrie
                         }
                         child.ParentRemoved = false;
                         restored.Add(child.SetNewRootStart(address, row.ValueStartPointer, key), child);
+                        // A late reader constructed its writer root while the draft
+                        // occupied this address. Unmodified trees skip RollBack().
+                        if (!child.IsModified && parent.Tree.IsCurrentReadVersion(child.ParentVersionAtOpen))
+                            child.table.rn.ReadRootNode();
                     }
                 }
                 _removedParents = null;

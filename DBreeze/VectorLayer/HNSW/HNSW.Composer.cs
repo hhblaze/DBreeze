@@ -266,7 +266,18 @@ namespace DBreeze.HNSW
                             int instanceIndex = range.Item1 / ((totalItems + effectiveInstanceQuantity - 1) / effectiveInstanceQuantity);
                             var instance = InstanceManager.CInstances[instanceIndex];
                             var chunkItems = batch.Skip(range.Item1).Take(range.Item2 - range.Item1).ToList();
-                            instance.GetInsertBucket().AddItems(chunkItems, clearDistanceCache);
+                            var graph = instance.GetInsertBucket();
+#if DBREEZE_VECTOR_CYCLES && DBREEZE_DURABILITY_TEST_HOOKS
+                            DBreeze.Storage.DurabilityTestHooks.Hit($"hnsw.writer.{instanceIndex}.{graph._bucket.BucketId}.{graph.Count}");
+#endif
+#if DBREEZE_VECTOR_CYCLES
+                            // Keep borrowed coordinates and sorted reverse edges
+                            // private to one worker and one insertion batch.
+                            try { graph.AddItems(chunkItems, clearDistanceCache); }
+                            finally { graph.Walk = null; }
+#else
+                            graph.AddItems(chunkItems, clearDistanceCache);
+#endif
                         });
 
                         //Flushing items
@@ -371,6 +382,14 @@ namespace DBreeze.HNSW
 
                     var nonVisited = this.BucketManager.GetSearchBucketIDs();
 
+#if DBREEZE_VECTOR_CYCLES
+                    // Choose the read workspace on the transaction owner thread,
+                    // before dispatch. Multiple buckets retain independent workers.
+                    var readWalk = GetVectorbyExternalId == null && nonVisited.Count == 1
+                        ? _parameters.Storage.tran.BeginVectorSearch<TItem, TDistance>(
+                            _parameters.Storage.TableName, BucketManager.GetSearchBucket(nonVisited.First()).Graph, k)
+                        : null;
+#endif
                     Parallel.ForEach(this.InstanceManager.CInstances, instance =>
                     {
                         var localQueue = new PriorityQueue<KNNSearchResult, TDistance>();
@@ -394,6 +413,10 @@ namespace DBreeze.HNSW
 #endif
                                 {
                                     var destination = graph.NewNode(-1, uint.MaxValue, item, 0, false);
+#if DBREEZE_VECTOR_CYCLES
+                                    if (readWalk != null && readWalk.TryQuery(destination, k, localQueue))
+                                        continue;
+#endif
                                     var neighbourhood = graph.KNearest(destination, k, ignoreDeletedNode: ignoreDeleted);
                                     foreach (var n in neighbourhood)
                                     {
@@ -930,7 +953,9 @@ namespace DBreeze.HNSW
         /// </summary>
         internal class CInstance
         {
-            Bucket _bucket;
+            // Only GetInsertBucket may establish a writer reservation. A search
+            // can visit any graph, including one reserved by another instance.
+            Bucket _insertBucket;
             public Composer _composer;
 
             public CInstance(Composer composer)
@@ -939,25 +964,18 @@ namespace DBreeze.HNSW
             }
 
 #if DBREEZE_VECTOR_CYCLES
-            internal void ForgetBucket() => _bucket = null;
+            internal void ForgetBucket() => _insertBucket = null;
 #endif
 
             public Graph GetInsertBucket()
             {
-                var bucket = this._composer.BucketManager.GetInsertBucket(_bucket == null ? -1 : _bucket.BucketId);
-
-                if((_bucket == null ? -1 : _bucket.BucketId) == bucket.BucketId) //same bucket remains
-                    return _bucket.Graph;
-
-                _bucket = bucket;
-                return _bucket.Graph;
+                _insertBucket = _composer.BucketManager.GetInsertBucket(_insertBucket == null ? -1 : _insertBucket.BucketId);
+                return _insertBucket.Graph;
             }
 
             public Graph GetSearchBucket(int bucketId)
             {
-                var bucket = this._composer.BucketManager.GetSearchBucket(bucketId);
-                _bucket = bucket;
-                return _bucket.Graph;
+                return _composer.BucketManager.GetSearchBucket(bucketId).Graph;
             }
 
 

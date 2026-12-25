@@ -10,6 +10,40 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--vector-walk"))
+        {
+            VectorWalkTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS VectorWalkTests");
+            return 0;
+        }
+        if (args.Contains("--disk-rollback-ranges"))
+        {
+            StorageRegressionTests.DiskRollbackRanges();
+            Console.WriteLine("PASS DiskRollbackRanges");
+            return 0;
+        }
+        if (args.Contains("--insert-branches"))
+        {
+            InsertBranchTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS InsertBranchTests");
+            return 0;
+        }
+        if (args.Contains("--release-147"))
+        {
+            int index = Array.IndexOf(args, "--release-147");
+            Release147Tests.Run(DatabaseTestRoot, args.Length > index + 1 ? int.Parse(args[index + 1]) : 1);
+            return 0;
+        }
+        if (args.Contains("--release-146"))
+        {
+            Release146Tests.Run(DatabaseTestRoot);
+            return 0;
+        }
+        if (args.Contains("--release-145"))
+        {
+            Release145Tests.Run(DatabaseTestRoot);
+            return 0;
+        }
         if (args.Contains("--backup-actions"))
         {
             BackupActionTests.Run(DatabaseTestRoot);
@@ -675,6 +709,7 @@ internal static class Program
             (nameof(MemoryInsertTests.CrossPageWrites), MemoryInsertTests.CrossPageWrites),
             (nameof(MemoryInsertTests.RecordLayout), MemoryInsertTests.RecordLayout),
             (nameof(MemoryInsertTests.SplitAndReuse), MemoryInsertTests.SplitAndReuse),
+            (nameof(StorageRegressionTests.DiskRollbackRanges), StorageRegressionTests.DiskRollbackRanges),
             (nameof(StorageRegressionTests.MemoryRollbackRanges), StorageRegressionTests.MemoryRollbackRanges),
             (nameof(StorageRegressionTests.RandomMemoryUpdatesKeepCommittedRows), StorageRegressionTests.RandomMemoryUpdatesKeepCommittedRows),
             (nameof(StorageRegressionTests.CommittedReadCachesTrackStorageLifecycle), StorageRegressionTests.CommittedReadCachesTrackStorageLifecycle),
@@ -754,6 +789,7 @@ internal static class Program
             (nameof(BiserJsonTests), BiserJsonTests.Run),
             (nameof(ObjectIndexTests), () => ObjectIndexTests.Run(DatabaseTestRoot)),
             (nameof(WabiCycleTests), () => WabiCycleTests.Run(DatabaseTestRoot)),
+            (nameof(VectorWalkTests), () => VectorWalkTests.Run(DatabaseTestRoot)),
             (nameof(VectorCycleTests), () => VectorCycleTests.Run(DatabaseTestRoot)),
             (nameof(VectorRemoveTests), () => VectorRemoveTests.Run(DatabaseTestRoot)),
             (nameof(BiserCursorTests), BiserCursorTests.Run),
@@ -808,6 +844,10 @@ internal static class Program
             (nameof(ReaderWriterLockDisposeTests), ReaderWriterLockDisposeTests.Run),
             (nameof(DynamicBlockAddressTests), () => DynamicBlockAddressTests.Run(DatabaseTestRoot)),
             (nameof(WriteValidationTests), () => WriteValidationTests.Run(DatabaseTestRoot)),
+            (nameof(InsertBranchTests), () => InsertBranchTests.Run(DatabaseTestRoot)),
+            (nameof(Release147Tests), () => Release147Tests.Run(DatabaseTestRoot)),
+            (nameof(Release146Tests), () => Release146Tests.Run(DatabaseTestRoot)),
+            (nameof(Release145Tests), () => Release145Tests.Run(DatabaseTestRoot)),
             (nameof(NestedReopenTests), () => NestedReopenTests.Run(DatabaseTestRoot)),
             (nameof(LianaTrieRegressionTests.EarlyDisposedNestedTablesFollowMasterTransaction), LianaTrieRegressionTests.EarlyDisposedNestedTablesFollowMasterTransaction),
             (nameof(LianaTrieRegressionTests.OpenNestedTableSupportsRepeatedCommitCycles), LianaTrieRegressionTests.OpenNestedTableSupportsRepeatedCommitCycles),
@@ -3420,7 +3460,7 @@ internal static class Program
         return false;
     }
 
-    private static object GetDeferredIndexer(DBreezeEngine engine)
+    internal static object GetDeferredIndexer(DBreezeEngine engine)
     {
         var field = typeof(DBreezeEngine).GetField(
             "DeferredIndexer",
@@ -3462,14 +3502,14 @@ internal static class Program
         }
     }
 
-    private static bool DeferredWorkerIsRunning(object indexer)
+    internal static bool DeferredWorkerIsRunning(object indexer)
     {
         object indexerSync = GetPrivateField<object>(indexer, "_sync");
         lock (indexerSync)
             return GetPrivateField<bool>(indexer, "_workerRunning");
     }
 
-    private static int DeferredQueueCount(object indexer)
+    internal static int DeferredQueueCount(object indexer)
     {
         object indexerSync = GetPrivateField<object>(indexer, "_sync");
         lock (indexerSync)
@@ -3509,7 +3549,7 @@ internal static class Program
             throw new InvalidOperationException(message);
     }
 
-    private static void WriteDeferredQueueRows(
+    internal static void WriteDeferredQueueRows(
         string folder,
         params (byte[] Key, byte[] Value)[] rows)
     {
@@ -3532,7 +3572,7 @@ internal static class Program
         queue.Commit();
     }
 
-    private static List<(byte[] Key, byte[] Value)> ReadDeferredQueueRows(string folder)
+    internal static List<(byte[] Key, byte[] Value)> ReadDeferredQueueRows(string folder)
     {
         using var configuration = new DBreezeConfiguration
         {
@@ -3564,7 +3604,7 @@ internal static class Program
         return settings;
     }
 
-    private static byte[] CreateDeferredQueueKey(long sequence, bool vectorTask)
+    internal static byte[] CreateDeferredQueueKey(long sequence, bool vectorTask)
     {
         byte[] sequenceBytes = sequence.To_8_bytes_array_BigEndian();
         if (!vectorTask)

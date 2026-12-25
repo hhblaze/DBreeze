@@ -25,6 +25,9 @@ namespace DBreeze.HNSW
         internal class Graph
         {
             public Node entryPoint;
+#if DBREEZE_VECTOR_CYCLES
+            internal GraphWalk Walk;
+#endif
 
             public DistanceCache<TDistance> DistanceCache;
             public NodeCache NodeCache;
@@ -150,6 +153,17 @@ namespace DBreeze.HNSW
                 Node entryPoint = this.entryPoint;
                 int ii = 0;
                 var qIter = (items.Count + this.Count);
+#if DBREEZE_VECTOR_CYCLES
+                // The ordinary local path owns immutable coordinates during this
+                // batch. Replacements, callbacks and heuristic pruning keep the
+                // original lookup order and pairwise cache.
+                if (items.Count >= 32 && qIter is >= 64 and <= 262144 && _bucket.DeletedCount == 0 &&
+                    _composer.GetVectorbyExternalId == null &&
+                    Parameters.NeighbourHeuristic == NeighbourSelectionHeuristic.SelectSimple)
+                    Walk = new GraphWalk(this, capacity: qIter);
+                else
+                    Walk = null;
+#endif
 
                 if (entryPoint == null)
                 {
@@ -406,6 +420,14 @@ namespace DBreeze.HNSW
                  */
 
                 // prepare tools
+#if DBREEZE_VECTOR_CYCLES
+                if (destination.Id >= 0 && destination.Graph.Walk is { } walk)
+                {
+                    var found = walk.Search(entryPoint, destination, k, level);
+                    if (found != null) return found;
+                    destination.Graph.Walk = null;
+                }
+#endif
                 IComparer<Node> closerIsLess = destination;//.TravelingCosts;
                 IComparer<Node> fartherIsLess = closerIsLess.Reverse();
 

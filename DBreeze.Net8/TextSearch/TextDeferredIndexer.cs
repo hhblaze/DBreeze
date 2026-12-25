@@ -32,6 +32,58 @@ namespace DBreeze.TextSearch
 
         private LTrie _lTrie;
         private long _sequence;
+
+        // A text row stays durable until its indexing transaction has finished.
+        // Count rows per name, including in-flight batches and replay after a crash.
+        // Never take the queue lock from the schema lock or perform I/O under
+        // this dictionary lock.
+        private readonly Dictionary<string, long> _pendingText = new(StringComparer.Ordinal);
+        private Exception _unreadableTextRow;
+        private readonly long _recoveredThrough;
+
+        internal void RequireIdle(string table)
+        {
+            lock (_pendingText)
+            {
+                if (_unreadableTextRow != null)
+                    throw new InvalidOperationException("Cannot verify WABI queue for table: " + table, _unreadableTextRow);
+                if (_pendingText.ContainsKey(table))
+                    throw new InvalidOperationException("Deferred WABI indexing is pending for table: " + table +
+                        ". Retry maintenance after indexing completes.");
+            }
+        }
+
+        // Called with _sync held, immediately after the durable commit.
+        internal void TrackCommittedText(Dictionary<string, HashSet<uint>> tables)
+        {
+            lock (_pendingText)
+                foreach (var table in tables)
+                    CountTextRow(table.Key);
+        }
+
+        private void CountTextRow(string name)
+        {
+            _pendingText.TryGetValue(name, out long count);
+            _pendingText[name] = count + 1;
+        }
+
+        private void ReleaseProcessedText(WorkBatch batch)
+        {
+            // Another commit can arrive while we wait for a writer. Subtract
+            // only the rows actually acknowledged, including merged edits.
+            lock (_pendingText)
+            {
+                foreach (var table in batch.TextTables)
+                {
+                    long remaining = _pendingText[table.Key] - table.Value.QueueRows;
+                    if (remaining == 0)
+                        _pendingText.Remove(table.Key);
+                    else
+                        _pendingText[table.Key] = remaining;
+                }
+            }
+        }
+
         private Task _workerTask;
         private bool _workerRunning;
         private bool _restartRequested;
@@ -54,7 +106,7 @@ namespace DBreeze.TextSearch
                     OpenQueue();
                 }
 
-                _sequence = ReadInitialSequence();
+                _recoveredThrough = _sequence = ReadInitialSequence();
             }
             catch
             {
@@ -167,6 +219,8 @@ namespace DBreeze.TextSearch
                 byte[] key = CreateUniqueKey(vectorTask);
                 _lTrie.Add(key, payload);
                 _lTrie.Commit();
+                if (!vectorTask)
+                    TrackCommittedText(defferedDocIds);
             }
         }
 
@@ -265,7 +319,23 @@ namespace DBreeze.TextSearch
                 if (batch.Kind == WorkKind.Vector)
                     ProcessVectorBatch(batch);
                 else
-                    ProcessTextBatch(batch);
+                {
+                    DurabilityTestHooks.Hit("wabi.batch-read");
+                    try { ProcessTextBatch(batch); }
+                    catch (UnboundTaskException ex)
+                    {
+                        // Retry a mixed batch one row at a time. Leave the entire
+                        // unmatched row intact, including any other names in it.
+                        // The cursor is local to this run, never persisted.
+                        if (batch.Keys.Count == 1)
+                        {
+                            batch.ParkedThrough = batch.Keys[0];
+                            _engine.BackgroundNotify("TextDefferedIndexingHasFailed", ex);
+                        }
+                        batch.Isolate = batch.Keys.Count > 1;
+                        continue;
+                    }
+                }
 
                 if (IsStopping)
                     return;
@@ -276,6 +346,8 @@ namespace DBreeze.TextSearch
                         return;
 
                     RemoveProcessedRows(batch.Keys);
+                    if (batch.Kind == WorkKind.Text)
+                        ReleaseProcessedText(batch);
                 }
             }
         }
@@ -305,7 +377,9 @@ namespace DBreeze.TextSearch
             if (currentIteration != 0)
                 return;
 
-            foreach (LTrieRow row in _lTrie.IterateForward(true, false))
+            var rows = batch.ParkedThrough == null ? _lTrie.IterateForward(true, false)
+                : _lTrie.IterateForwardStartFrom(batch.ParkedThrough, false, true, false);
+            foreach (LTrieRow row in rows)
             {
                 if (currentIteration == MaximalTextTasksPerRound)
                     break;
@@ -317,6 +391,8 @@ namespace DBreeze.TextSearch
                 DecodePayload(row.GetFullValue(true), batch.Decoded);
                 MergeTextTask(batch);
                 currentIteration++;
+                if (batch.Isolate)
+                    break;
             }
         }
 
@@ -348,6 +424,7 @@ namespace DBreeze.TextSearch
                     batch.TableNames.Add(table.Key);
                 }
 
+                textTable.QueueRows++;
                 if (table.Value == null)
                     continue;
 
@@ -380,6 +457,11 @@ namespace DBreeze.TextSearch
             using var transaction = _engine.GetTransaction();
             transaction.tsh = new TextSearchHandler(transaction);
             transaction.SynchronizeTables(batch.TableNames);
+            // Only pre-existing rows may have outlived their original table.
+            // New commits are covered continuously by the name reservation.
+            if (TryReadSequence(batch.Keys[0], out long first) && first <= _recoveredThrough)
+                foreach (var table in batch.TextTables)
+                    TextSearchHandler.CheckRecoveredTask(transaction, table.Key, table.Value);
             transaction.tsh.DoIndexing(transaction, batch.TextTables);
             transaction.Commit();
         }
@@ -417,6 +499,7 @@ namespace DBreeze.TextSearch
         private long ReadInitialSequence()
         {
             long sequence = DateTime.UtcNow.Ticks;
+            Dictionary<string, HashSet<uint>> decoded = null;
 
             foreach (LTrieRow row in _lTrie.IterateForward(true, false))
             {
@@ -424,6 +507,24 @@ namespace DBreeze.TextSearch
                     continue;
                 if (persistedSequence > sequence)
                     sequence = persistedSequence;
+
+                if (row.Key.Length == 8 && _unreadableTextRow == null)
+                {
+                    // Rebuild before exposing the engine, including a restart
+                    // between index commit and acknowledgement. Do not retain IDs.
+                    try
+                    {
+                        decoded ??= new(StringComparer.Ordinal);
+                        DecodePayload(row.GetFullValue(true), decoded);
+                        foreach (var table in decoded)
+                            CountTextRow(table.Key);
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        // Leave malformed rows for the normal worker diagnostic.
+                        _unreadableTextRow = ex;
+                    }
+                }
             }
 
             return sequence;
@@ -501,8 +602,16 @@ namespace DBreeze.TextSearch
             Vector
         }
 
+        internal sealed class UnboundTaskException : IOException
+        {
+            internal UnboundTaskException(string name)
+                : base("Deferred WABI task has no matching document in table: " + name) { }
+        }
+
         private sealed class WorkBatch
         {
+            internal byte[] ParkedThrough;
+            internal bool Isolate;
             internal WorkKind Kind;
             internal readonly List<byte[]> Keys = new List<byte[]>(MaximalTextTasksPerRound);
             internal readonly List<string> TableNames = new List<string>();
