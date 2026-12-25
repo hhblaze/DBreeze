@@ -8,22 +8,6 @@ The benchmark includes 474 observations, with six timed trials per engine and wo
 
 [Disk benchmarks](#disk-benchmarks) · [Write strategies](#write-strategies) · [DBreeze API on disk](#dbreeze-api-on-disk) · [DBreeze API in memory](#dbreeze-api-in-memory) · [Read behavior](#read-behavior) · [Methodology](#methodology)
 
-## DBreeze .NET 1.148 compared with v1
-
-Medians from two separate benchmark runs. The current build includes LianaTrie and HNSW optimizations.
-
-| Operation | v1 | v2 | v2 / v1 |
-| --- | ---: | ---: | ---: |
-| Sequential Insert · 1 million keys | 1,755,553 writes/s | 1,752,607 writes/s | 1.00× |
-| Random Insert · 1 million keys | 955,894 writes/s | 904,974 writes/s | 0.95× |
-| Random Update · 250,000 keys | 14,747 writes/s | 40,203 writes/s | 2.73× |
-| Random Delete · 100,000 keys | 29,418 writes/s | 105,404 writes/s | 3.58× |
-| Point Select · 1 million keys | 456,805 queries/s | 460,922 queries/s | 1.01× |
-| Select with four readers · 1 million keys | 805,858 queries/s | 698,491 queries/s | 0.87× |
-| HNSW · disk graph build | 541 vectors/s | 4,530 vectors/s | 8.38× |
-| HNSW · disk Top-10 | 521 queries/s | 2,636 queries/s | 5.06× |
-| HNSW · in-memory graph build | 557 vectors/s | 4,736 vectors/s | 8.50× |
-| HNSW · in-memory Top-10 | 539 queries/s | 2,903 queries/s | 5.38× |
 
 ## Disk benchmarks
 
