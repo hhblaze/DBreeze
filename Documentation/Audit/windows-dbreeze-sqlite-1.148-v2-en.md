@@ -2,8 +2,6 @@
 
 Windows x64 · Benchmark v2 · December 25, 2026
 
-[Interactive HTML report with CSV download](windows-dbreeze-sqlite-1.148-v2-en.html)
-
 The benchmark includes 474 observations, with six timed trials per engine and workload after warm-up. Throughput uses the median elapsed time. The † mark identifies results where the slowest trial took more than 1.5 times as long as the fastest.
 
 [Disk benchmarks](#disk-benchmarks) · [Write strategies](#write-strategies) · [DBreeze API on disk](#dbreeze-api-on-disk) · [DBreeze API in memory](#dbreeze-api-in-memory) · [Read behavior](#read-behavior) · [Methodology](#methodology)
