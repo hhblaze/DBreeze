@@ -17,6 +17,12 @@ internal static class LazyReadCommitTests
             foreach (bool nested in new[] { false, true })
             foreach (bool longKey in new[] { false, true })
                 BarrierContract(backend, nested, longKey ? new string('K', 12000) : Key);
+            if (backend != "memory")
+            {
+                ScatteredReads(backend, nested: false);
+                ScatteredReads(backend, nested: true);
+                EagerProbeAcrossCommit(backend, "0128", Frame(216, 78), scattered: true);
+            }
             EdgeCases(backend);
             PreparedCommitContract(backend);
             IteratorAcrossCommits(backend);
@@ -127,18 +133,102 @@ internal static class LazyReadCommitTests
         finally { allowCommit.Set(); Check(writer.Wait(Timeout), "Writer did not finish."); }
     }
 
-    private static void EagerProbeAcrossCommit(string backend, string key, byte[] next)
+    // Even and odd keys occupy different parts of the file. The traversal
+    // alternates between them, including at the header / payload barrier.
+    private static void ScatteredReads(string backend, bool nested)
+    {
+        const int count = 512;
+        using var engine = Engine(backend);
+        static byte[] Payload(int k) => (k % 17) switch
+        {
+            0 => null,
+            1 => Array.Empty<byte>(),
+            2 => Frame(4097, (byte)k),
+            _ => Frame(512, (byte)k)
+        };
+        using (var seed = engine.GetTransaction())
+        {
+            using var child = nested ? seed.InsertTable("parents", 1, 0) : null;
+            for (int parity = 0; parity < 2; parity++)
+                for (int k = parity; k < count; k += 2)
+                    if (nested) child.Insert(k, Payload(k));
+                    else seed.Insert("t", k, Payload(k));
+            seed.Commit();
+            if (backend == "fallback")
+                DisableMapping(nested ? seed.Select<int, byte[]>("parents", 1) : seed.Select<int, byte[]>("t", 3));
+        }
+
+        using var tx = engine.GetTransaction();
+        using var table = nested ? tx.SelectTable("parents", 1, 0) : null;
+        IEnumerable<Row<int, byte[]>> Scan(bool reverse, bool lazy)
+        {
+            tx.ValuesLazyLoadingIsOn = lazy;
+            if (nested)
+            {
+                table.ValuesLazyLoadingIsOn = lazy;
+                return reverse ? table.SelectBackward<int, byte[]>() : table.SelectForward<int, byte[]>();
+            }
+            return reverse ? tx.SelectBackward<int, byte[]>("t") : tx.SelectForward<int, byte[]>("t");
+        }
+        foreach (bool reverse in new[] { false, true })
+        foreach (bool lazy in new[] { false, true })
+        {
+            int i = 0;
+            foreach (var row in Scan(reverse, lazy))
+            {
+                int k = reverse ? count - 1 - i : i;
+                Check(row.Key == k && Equal(row.Value, Payload(k)), $"Scattered scan failed at {k}.");
+                i++;
+            }
+            Check(i == count, "Short scattered scan.");
+        }
+
+        // Dispose each iterator early. Only the eager row has materialized its value.
+        const int target = 128;
+        var eager = Scan(false, false).Skip(target).First();
+        var deferred = Scan(false, true).Skip(target).First();
+        Check(deferred.GetValuePart(0, 16).AsSpan().SequenceEqual(Payload(target).AsSpan(0, 16)),
+            "Partial read lost the initial value.");
+        var replacement = Frame(216, 73);
+        var writer = Task.Factory.StartNew(() =>
+        {
+            using var write = engine.GetTransaction();
+            using var child = nested ? write.InsertTable("parents", 1, 0) : null;
+            if (nested) child.Insert(target, Frame(240, 91));
+            else write.Insert("t", target, Frame(240, 91));
+            write.Rollback();
+            if (nested) write.InsertTable("parents", 1, 0).Insert(target, replacement);
+            else write.Insert("t", target, replacement);
+            write.Commit();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Check(writer.Wait(Timeout), "Scattered reader blocked publication.");
+        Check(Equal(eager.Value, Payload(target)), "Eager scan changed after publication.");
+        Check(Equal(deferred.Value, replacement), "Stale scattered read after publication.");
+        Check(Equal(Scan(false, false).Skip(target).First().Value, replacement), "Fresh scan missed new bytes.");
+    }
+
+    private static void EagerProbeAcrossCommit(string backend, string key, byte[] next, bool scattered = false)
     {
         using var engine = Engine(backend);
-        Seed(engine, backend, Frame(4096, 65), key: key);
+        if (scattered)
+        {
+            using var seed = engine.GetTransaction();
+            for (int parity = 0; parity < 2; parity++)
+                for (int k = parity; k < 256; k += 2)
+                    seed.Insert("t", k.ToString("D4"), Frame(512, 65));
+            seed.Commit();
+            if (backend == "fallback") DisableMapping(seed.Select<string, byte[]>("t", key));
+        }
+        else Seed(engine, backend, Frame(4096, 65), key: key);
         using var probed = new ManualResetEventSlim();
         using var published = new ManualResetEventSlim();
         FieldInfo hook = typeof(DBreezeEngine).Assembly.GetType("DBreeze.Storage.DurabilityTestHooks")!
             .GetField("Handler", BindingFlags.Static | BindingFlags.NonPublic)!;
-        int readerThread = 0, paused = 0;
+        int readerThread = 0, paused = 0, remaining = scattered ? 129 : 1;
         Action<string> handler = checkpoint =>
         {
             if (checkpoint == "read.eager-probe" && Environment.CurrentManagedThreadId == readerThread &&
+                --remaining == 0 &&
                 Interlocked.Exchange(ref paused, 1) == 0)
             { probed.Set(); Wait(published); }
         };
@@ -151,7 +241,8 @@ internal static class LazyReadCommitTests
                 readerThread = Environment.CurrentManagedThreadId;
                 using var tx = engine.GetTransaction();
                 tx.ValuesLazyLoadingIsOn = false;
-                var row = tx.Select<string, byte[]>("t", key);
+                var row = scattered ? tx.SelectForward<string, byte[]>("t").Skip(128).First()
+                                    : tx.Select<string, byte[]>("t", key);
                 Check(row.Exists && row.Key == key, "Eager retry lost the key.");
                 return row.Value;
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);

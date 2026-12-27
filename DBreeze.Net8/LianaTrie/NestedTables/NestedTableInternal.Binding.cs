@@ -12,6 +12,24 @@ namespace DBreeze.DataTypes
     {
         partial void CloseTemporaryHandle() => CloseTable();
 
+        // Only WABI's internal ID table uses this shortcut. A regular Max
+        // saves the writer's pending nodes and walks back down from the root.
+        internal int MaxDocumentId()
+        {
+            if (_tableExists && _insertAllowed)
+            {
+                EnsureReadLifetime();
+                if (_tbl._masterTrie.NestedTablesCoordinator.ModificationThreadId == Environment.CurrentManagedThreadId)
+                {
+                    _tbl.table.CheckTableCanBeModified();
+                    if (_tbl.table.rn.TryGetRightmostInt32Key(out var bytes))
+                        return DataTypesConvertor.ConvertBackKey<int>(bytes);
+                }
+            }
+
+            return Max<int, byte[]>().Key;
+        }
+
         internal DBreeze.LianaTrie.LTrie CommittedOwner => _tbl != null &&
             _tbl._masterTrie.NestedTablesCoordinator.ModificationThreadId == -1
                 ? _tbl._masterTrie : null;

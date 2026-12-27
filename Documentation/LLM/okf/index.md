@@ -8,6 +8,18 @@ Implementation knowledge maintained with DBreeze changes, following the
 Repository workflow: [AGENTS.md](../../../AGENTS.md).
 Compact production usage: [DBreeze skill](../DBreeze_skill.md).
 
+## Development principles
+
+- [Development principles for DBreeze and DBreezeRust](engine-principles.md) — data safety, compatibility, concurrency, performance under load, memory use, and file growth.
+
+## Performance
+
+- [WABI document IDs in the 1.149 candidate](performance-1.149.md#wabi-document-ids) — writer path, fallback, [timings, allocations and file compatibility](../../Audit/DBreeze_1.149_wabi_ids.md).
+
+- [Large mapped tables in the revised 1.149 candidate](../../Audit/DBreeze_1.149_large_tables.md) — view boundaries, the 256 GiB configuration budget, optional shared limits and measured costs.
+
+- [1.149 read design and earlier measurements](performance-1.149.md) — mapped read budget, point reads and WABI. [Benchmark against DBreezeRust](../../Audit/DBreeze_1.149_vs_Rust.md) · [Interactive report](../../Audit/DBreeze_1.149_vs_Rust.html)
+
 ## Releases
 
 - [DBreeze 1.147.2026.1224](audit-1.147.md) — HNSW writer ownership after a search, diagnostics for existing graphs and compatibility with 1.146.

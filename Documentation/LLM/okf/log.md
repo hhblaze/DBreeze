@@ -1,5 +1,15 @@
 # DBreeze Knowledge Update Log
 
+## 2026-12-26
+
+- Documented [WABI document ID allocation](performance-1.149.md#wabi-document-ids), the writer's rightmost path and the [benchmark and compatibility checks](../../Audit/DBreeze_1.149_wabi_ids.md).
+
+- Removed the automatic memory fraction and 64 GiB cutoff. Documented [demand-created read views and the optional shared cap](performance-1.149.md#mapping-budget) and [boundary measurements](../../Audit/DBreeze_1.149_large_tables.md).
+
+- Documented the [1.149 read optimizations](performance-1.149.md), their memory limits and concurrency tests. Added [measurements against DBreezeRust](../../Audit/DBreeze_1.149_vs_Rust.md).
+
+- Added a standalone English copy of the [development principles](engine-principles.md), including how to measure file growth and coordinate changes with DBreezeRust.
+
 ## 2026-12-25
 
 - [Оптимизация HNSW](net8-audit/hnsw-148.md). Добавлены измерения вставки и поиска, проверка порядка при равных расстояниях, смены версии таблицы и девяти вариантов графов.

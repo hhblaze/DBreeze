@@ -317,7 +317,7 @@ namespace DBreeze.TextSearch
                 else if (iMode == eInsertMode.Remove)
                     return; //Going out
 
-                iId = checked(its.i2e.Max<int, byte[]>().Key + 1);
+                iId = checked(its.i2e.MaxDocumentId() + 1);
 
                 its.e2i.Insert<byte[], int>(documentId, iId);
                 its.i2e.Insert<int, byte[]>(iId, documentId);
@@ -417,6 +417,7 @@ namespace DBreeze.TextSearch
 
         internal void BeforeCommit()
         {
+            ClearQueryBlock();
             // An interrupted update may have consumed pending rows before
             // saving the corresponding bitmaps. Rollback discards this handler.
             EnsureIndexUpdateComplete();
@@ -435,7 +436,11 @@ namespace DBreeze.TextSearch
         }
 
         // Even a no-op text edit can leave writable nested slots cached.
-        internal void ForgetTable(string name) => itbls.Remove(name);
+        internal void ForgetTable(string name)
+        {
+            ClearQueryBlock();
+            itbls.Remove(name);
+        }
 
         internal bool HasEditsFor(string name) =>
             defferedDocIds.ContainsKey(name) ||
@@ -765,7 +770,86 @@ namespace DBreeze.TextSearch
             DecodeBlock(stored, block);
         }
 
-        static void DecodeBlock(byte[] stored, Dictionary<uint, byte[]> block)
+        // Keep only the last query block. Published dictionaries are read-only:
+        // ReadBitmap constructs a WABI with its own bytes. Indexing uses a
+        // separate mutable dictionary, never this entry.
+        private sealed class QueryBlock
+        {
+            internal readonly string Table;
+            internal readonly uint Id;
+            internal readonly int Encryption;
+            internal readonly bool Padded;
+            internal readonly byte[] Payload;
+            internal readonly Dictionary<uint, byte[]> Slots;
+
+            internal QueryBlock(string table, uint id, int encryption, byte[] payload, Dictionary<uint, byte[]> slots, int capacity)
+            {
+                Table = table;
+                Id = id;
+                Encryption = encryption;
+                Payload = payload;
+                Slots = slots;
+                Padded = capacity - 4 - payload.Length >= 4096;
+            }
+        }
+
+        private volatile QueryBlock _queryBlock;
+        internal void ClearQueryBlock() => _queryBlock = null;
+
+        private static bool CanRetainBlock(int payloadLength, Dictionary<uint, byte[]> block)
+        {
+            // Reserve space for both dictionary arrays, unused capacity and
+            // object headers. Larger blocks remain valid for the current query.
+            long available = 2 * 1024 * 1024 - 512L - payloadLength - 32L * block.EnsureCapacity(0);
+            if (available < 0) return false;
+            foreach (byte[] bytes in block.Values)
+            {
+                available -= 32L + (bytes?.Length ?? 0);
+                if (available < 0) return false;
+            }
+            return true;
+        }
+
+        internal static Dictionary<uint, byte[]> ReadQueryBlock(Transaction transaction, string table,
+            NestedTable blocks, uint id, int encryption)
+        {
+            // Always read through the caller's current nested table and
+            // visibility scope. Capacity padding is outside the encoded payload.
+            TextSearchHandler owner = transaction.tsh;
+            QueryBlock last = owner?._queryBlock;
+            if (last != null && id == last.Id && table == last.Table && encryption == last.Encryption &&
+                last.Padded)
+            {
+                // Check the header and the entire previous payload in ONE
+                // read. A changed size or content needs a fresh full lookup.
+                bool lazy = blocks.ValuesLazyLoadingIsOn;
+                try
+                {
+                    blocks.ValuesLazyLoadingIsOn = true;
+                    int count = 4 + last.Payload.Length;
+                    byte[] frame = blocks.Select<uint, byte[]>(id).GetValuePart(0, (uint)count);
+                    if (frame != null && frame.Length == count && ReadInt32BigEndian(frame, 0) == count - 4 &&
+                        frame.AsSpan(4).SequenceEqual(last.Payload))
+                        return last.Slots;
+                }
+                finally { blocks.ValuesLazyLoadingIsOn = lazy; }
+            }
+
+            byte[] stored = blocks.Select<uint, byte[]>(id).Value;
+            int length = stored == null ? 0 : BlockPayloadLength(stored);
+            if (last != null && id == last.Id && table == last.Table && encryption == last.Encryption &&
+                length == last.Payload.Length && stored.AsSpan(4, length).SequenceEqual(last.Payload))
+                return last.Slots;
+
+            var block = new Dictionary<uint, byte[]>();
+            if (length == 0) return block;
+            byte[] payload = DecodePayload(stored, length, block);
+            if (owner != null && CanRetainBlock(length, block))
+                owner._queryBlock = new QueryBlock(table, id, encryption, payload, block, stored.Length);
+            return block;
+        }
+
+        private static int BlockPayloadLength(byte[] stored)
         {
             if (stored.Length < 4)
                 throw new InvalidDataException("DBreeze.TextSearch: invalid bitmap block header");
@@ -773,12 +857,20 @@ namespace DBreeze.TextSearch
             int payloadLength = ReadInt32BigEndian(stored, 0);
             if (payloadLength < 0 || payloadLength > stored.Length - 4)
                 throw new InvalidDataException("DBreeze.TextSearch: invalid bitmap block length");
-            if (payloadLength == 0)
-                return;
+            return payloadLength;
+        }
 
-            byte[] payload = new byte[payloadLength];
-            Buffer.BlockCopy(stored, 4, payload, 0, payloadLength);
+        static void DecodeBlock(byte[] stored, Dictionary<uint, byte[]> block)
+        {
+            int length = BlockPayloadLength(stored);
+            if (length != 0) DecodePayload(stored, length, block);
+        }
+
+        private static byte[] DecodePayload(byte[] stored, int length, Dictionary<uint, byte[]> block)
+        {
+            byte[] payload = stored.AsSpan(4, length).ToArray();
             payload.Decode_DICT_PROTO_UINT_BYTEARRAY(block, Compression.eCompressionMethod.Gzip);
+            return payload;
         }
 
         static void SaveBlock(NestedTable blocks, uint blockId, Dictionary<uint, byte[]> block, int existingCapacity, int minimalReserve)

@@ -278,6 +278,12 @@ internal static class Program
             Console.WriteLine("PASS VectorCycleTests");
             return 0;
         }
+        if (args.Contains("--wabi-document-ids"))
+        {
+            WabiDocumentIdTests.Run(DatabaseTestRoot);
+            Console.WriteLine("PASS WabiDocumentIdTests");
+            return 0;
+        }
         if (args.Contains("--wabi-cycles"))
         {
             WabiCycleTests.Run(DatabaseTestRoot);
@@ -358,6 +364,25 @@ internal static class Program
             Console.WriteLine("PASS TablePlacementTests");
             ConfigurationLifetimeTests.Run(DatabaseTestRoot);
             Console.WriteLine("PASS ConfigurationLifetimeTests");
+            return 0;
+        }
+        if (args.Contains("--large-mapped-reads"))
+        {
+            ReadViewBudgetTests.LargeViews(DatabaseTestRoot);
+            Console.WriteLine("PASS sparse large mapped reads");
+            return 0;
+        }
+        if (args.Contains("--point-gates"))
+        {
+            ReadViewBudgetTests.Run();
+            ReadViewBudgetTests.PointReaders(DatabaseTestRoot);
+            Console.WriteLine("PASS point gates");
+            return 0;
+        }
+        if (args.Contains("--limited-view") || args.Contains("--no-view"))
+        {
+            ReadViewBudgetTests.Limited(DatabaseTestRoot, args.Contains("--no-view"));
+            Console.WriteLine("PASS ReadViewBudgetTests limit");
             return 0;
         }
         if (args.Contains("--lazy-read-commit"))
@@ -687,6 +712,8 @@ internal static class Program
         {
             (nameof(ModernSourceIsolationTests.ValidateCurrentRepository), ModernSourceIsolationTests.ValidateCurrentRepository),
             (nameof(TransactionLifetimeContracts.RunAll), TransactionLifetimeContracts.RunAll),
+            (nameof(ReadViewBudgetTests.PointReaders), () => ReadViewBudgetTests.PointReaders(DatabaseTestRoot)),
+            (nameof(ReadViewBudgetTests), ReadViewBudgetTests.Run),
             (nameof(LazyReadCommitTests.RunAll), LazyReadCommitTests.RunAll),
             (nameof(TransactionJournalPayloadCodecSupportsAllPersistedFormats), TransactionJournalPayloadCodecSupportsAllPersistedFormats),
             // This test injects a durable journal marker directly and therefore must run before
@@ -789,6 +816,7 @@ internal static class Program
             (nameof(BiserJsonTests), BiserJsonTests.Run),
             (nameof(ObjectIndexTests), () => ObjectIndexTests.Run(DatabaseTestRoot)),
             (nameof(WabiCycleTests), () => WabiCycleTests.Run(DatabaseTestRoot)),
+            (nameof(WabiDocumentIdTests), () => WabiDocumentIdTests.Run(DatabaseTestRoot)),
             (nameof(VectorWalkTests), () => VectorWalkTests.Run(DatabaseTestRoot)),
             (nameof(VectorCycleTests), () => VectorCycleTests.Run(DatabaseTestRoot)),
             (nameof(VectorRemoveTests), () => VectorRemoveTests.Run(DatabaseTestRoot)),

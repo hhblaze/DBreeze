@@ -3,6 +3,8 @@ type: Release Notes Draft
 title: "DBreeze .NET 8. Изменения для следующей версии"
 description: "Согласованные изменения, которые могут потребовать пересборки, правок исходного кода или проверки конфигурации при обновлении DBreeze."
 sources:
+  - id: reads-149
+    resource: "../performance-1.149.md"
   - id: vector-performance
     resource: "hnsw-148.md"
   - id: random-insert
@@ -44,6 +46,13 @@ sources:
 ---
 
 # DBreeze .NET 8 и .NET 11. Изменения
+
+## Candidate 1.149.2026.1226
+
+- WABI can use the current writer path to assign internal IDs to new documents. This reduces repeated tree walks during batch indexing. The file format, public API and checked ID increment are unchanged. See [measurements and compatibility checks](../../../Audit/DBreeze_1.149_wabi_ids.md).
+- Local 64-bit disk scans can reuse the read-only mapping for scattered records. Adjacent reads keep directional read-ahead. Point reads share a set of independent reader gates. The public API and file format are unchanged.
+- Local disk tables can use mapped reads above 64 GiB. Large tables defer setup during short read bursts. Each configuration reserves up to 256 GiB across its tables. Views of up to 1 GiB are created on demand. The optional `DBreeze.MappedReadBudgetBytes` setting adds a shared limit across engines using one loaded assembly. Zero disables mapping. See [settings](../performance-1.149.md#mapping-budget) and [measurements](../../../Audit/DBreeze_1.149_large_tables.md).
+- Repeated WABI lookups in one transaction can reuse a validated decoded block. Every hit checks the current compressed content. Commit, rollback, table invalidation and disposal clear the cache.
 
 ## Кандидат 1.148.2026.1225
 

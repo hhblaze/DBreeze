@@ -1,0 +1,1485 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DBreeze 1.149 vs DBreezeRust · Windows x64</title><style>*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#17243d;--muted:#52647c;--rule:#d8e0ea;--net:#5144c9;--rust:#ae4614;--paper:#f5f7fb;--teal:#08615a}
+html{scroll-behavior:smooth;scroll-padding-top:82px}
+body{margin:0;background:var(--paper);font:16px/1.53 system-ui,"Segoe UI",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+main,.inner{width:min(1190px,93%);margin:auto}
+header{background:#11223f;color:white;padding:28px 0 52px}
+nav,.line,.controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+nav{justify-content:space-between;margin-bottom:37px}
+nav a,.button{font-size:14px;font-weight:600;display:inline-block;text-decoration:none}
+nav a{color:#e2edff;margin-right:15px}
+nav a:hover,a:hover{text-decoration:underline}
+.brand{font-weight:770;font-size:19px;letter-spacing:-.3px}.brand span{color:#7edbcc}
+.kicker,.subhead{margin:0;font-size:12px;letter-spacing:1.6px;text-transform:uppercase;font-weight:750;color:#87dfce}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(29px,4.7vw,54px);line-height:1.16;letter-spacing:-.035em;font-weight:710;margin:9px 0 13px}
+h1 small{font-weight:400;color:#adbed6;font-size:.72em}
+header p{max-width:870px;color:#cbd9ee;font-size:17px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:-22px}
+.card,.panel{background:white;border:1px solid var(--rule);border-radius:14px}
+.card{padding:18px 22px;box-shadow:0 6px 15px #20345608}
+.card strong{font-size:clamp(21px,2.4vw,31px);display:block;font-weight:745;letter-spacing:-.025em;margin:4px 0}
+.card p,.hint,.desc,small{color:var(--muted);font-size:14px}
+.card .kicker,.subhead{color:var(--teal)}
+.net{color:var(--net)}.rust{color:var(--rust)}
+.legend i{width:10px;height:10px;display:inline-block;background:currentColor;border-radius:50%;margin-right:5px}
+h2{font-size:26px;letter-spacing:-.025em;line-height:1.25}h3{font-size:18px}
+section{margin-top:32px}
+.line{justify-content:space-between;align-items:baseline;margin-bottom:11px}
+.legend{display:flex;gap:20px;align-items:center;font-size:14px;font-weight:670}
+.controls{margin:17px 0 15px;gap:6px}
+button,input,.button{font:inherit;border:1px solid #bac7d9;background:#fff;color:var(--ink);border-radius:8px;font-size:14px;padding:8px 12px}
+button{cursor:pointer;font-weight:600}
+button.selected{background:#203962;border-color:#203962;color:white}
+button:hover:not(.selected){background:#e8eef5}
+input{margin-left:auto;max-width:100%;width:185px}
+a{color:#3447a5}strong{font-weight:680}
+.panel{overflow:hidden;margin:12px 0}
+.panel>h3{padding:16px 19px 3px}
+.panel>.desc{padding:0 19px 15px;max-width:930px}
+.table{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:right;padding:11px 17px;border-top:1px solid #e6ebf2;white-space:nowrap;vertical-align:middle}
+th{background:#eef2f8;font-size:12px;font-weight:720;color:#405675}
+th:first-child,td:first-child{text-align:left}
+tbody tr:hover{background:#f8fafd}
+td.metric{width:23%;font-size:17px;font-weight:660}
+td:first-child small{display:block;font-size:12px;margin:2px 0 0 26px}
+td:first-child button{color:var(--ink);padding:0;background:none!important;border:none;text-align:left;white-space:normal}
+td:first-child button:before{content:'+';display:inline-grid;place-items:center;width:17px;height:17px;line-height:1;border:1px solid #c7d4e4;border-radius:5px;color:#3c5180;margin-right:7px}
+td:first-child button[aria-expanded=true]:before{content:'−'}
+.track{height:5px;border-radius:3px;background:#eef0f6;margin:4px 0 0 auto;overflow:hidden}
+.track i{display:block;margin-left:auto;background:currentColor;border-radius:3px;height:100%}
+.ratio span{display:inline-block;min-width:76px;text-align:center;padding:5px 8px;font-weight:740;border-radius:7px;background:#edf2f7}
+.ratio .net{background:#edeaff}.ratio .rust{background:#fcf0e9}
+.mark{color:#8e5300;font-size:11px;margin-left:6px}
+tr.detail td{white-space:normal;background:#f7f9fd;padding:15px 25px 17px 42px;font-size:14px}
+.detail p+p{margin-top:6px}
+.box{padding:22px}
+.box p+p{margin-top:12px}
+.box h3{margin:20px 0 7px}.box h3:first-child{margin-top:0}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:14px 0}
+.columns p{color:#354861;font-size:15px}.columns h3{margin-bottom:6px}
+code{font:13px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;white-space:normal;background:#ecf0f7;border-radius:4px;padding:2px 5px}
+hr{border:none;border-top:1px solid var(--rule);margin:18px 0}
+footer{padding:25px 0 45px;color:var(--muted);font-size:13px}
+[hidden]{display:none!important}
+:focus-visible{outline:3px solid #007866;outline-offset:3px}
+@media(max-width:850px){.cards,.columns{grid-template-columns:1fr}.cards{gap:7px}.card{padding:12px 15px}.card strong{display:inline-block;margin:0 8px 0 0}.card p{display:inline}.line{gap:5px}input{margin-left:0}th,td{padding:9px 10px}td.metric{font-size:14px}td:first-child small{margin-left:0}nav{margin-bottom:24px}header{padding-top:18px}nav a{font-size:12px;margin-right:8px}.box{padding:16px}.ratio span{min-width:auto}td:first-child button{font-size:13px}}
+@media(max-width:600px){main,.inner{width:95%}.metrics td:first-child,.metrics th:first-child{white-space:normal;width:37%}.metrics td,.metrics th{padding:8px 5px;font-size:11px}.metrics td.metric{font-size:12px}.metrics td:first-child button{font-size:12px}.metrics td:first-child small{font-size:10px}.metrics .ratio span{padding:3px}.metrics tr.detail td{padding:12px}.metrics .mark{margin-left:2px}.controls button{font-size:12px;padding:7px}.metrics td:first-child button:before{display:none}.metrics td:first-child button{text-decoration:underline;text-decoration-color:#bccbdd}.controls input{width:100%}}
+@media print{body{background:white;font-size:12px;color:black}header{background:white;color:black;padding:0}header p,header .kicker{color:#233b56}.brand,nav,.controls,footer,button#download{display:none}.cards{margin-top:12px}.card,.panel{box-shadow:none}.panel{overflow:visible}.table{overflow:visible}main,.inner{width:100%}td,th{padding:6px;font-size:10px}td.metric{font-size:12px}tr{break-inside:avoid}h2,h3{break-after:avoid}.detail{display:none}td:first-child button::before{display:none}td:first-child small{margin-left:0;font-size:10px}.cards{grid-template-columns:repeat(3,1fr)}}
+</style></head>
+<body><header><div class="inner">
+<nav aria-label="Report"><div class="brand">DBreeze <span>/</span> Benchmarks</div><div><a href="#results">Workloads</a><a href="#memory">Memory</a><a href="#storage">Files</a><a href="#controls">Release control</a><a href="#method">Method</a></div></nav>
+<div class="kicker">Windows x64 &nbsp; / &nbsp; 2026-12-26 &nbsp; / &nbsp; Release builds</div>
+<h1>DBreeze 1.149 <small>vs</small> DBreezeRust</h1>
+<p>Earlier .NET 8 candidate (682C3130) and Rust 0.117.0, before the mapping budget revision. Each result uses the median elapsed time of six runs per engine.</p>
+</div></header>
+<main><div class="cards">
+<div class="card"><div class="kicker">.NET leads by &gt;5%</div><strong class="net">8 cases</strong><p>DBreeze 1.149.2026.1226</p></div>
+<div class="card"><div class="kicker">Within 5%</div><strong>12 cases</strong><p>Similar median throughput</p></div>
+<div class="card"><div class="kicker">Rust leads by &gt;5%</div><strong class="rust">46 cases</strong><p>DBreezeRust 0.117.0</p></div>
+</div>
+<section><div class="line"><h2>Reading the results</h2><span class="hint">Throughput · higher is faster</span></div><div class="columns">
+<article class="card"><h3>Four readers</h3><p>The million-row test reached 1,207,661 queries/s in .NET and 1,112,082 in Rust. The shuffled 100K test reached 3,230,971 queries/s in .NET and 3,879,292 in Rust. The two cases use different query counts and insertion orders.</p></article>
+<article class="card"><h3>Index reuse</h3><p>Exact WABI search on disk reached 13,455 queries/s in .NET and 15,850 in Rust. The test reuses one compressed block in a single transaction. Its result does not predict the first lookup in a new transaction.</p></article>
+<article class="card"><h3>Physical layout</h3><p>Scanning 100K rows after shuffled insertion reached 1,050,356 rows/s in .NET and 1,038,444 in Rust. Scanning after ordered insertion reached 1,993,742 rows/s in .NET and 2,505,236 in Rust.</p></article>
+<article class="card"><h3>Vector search</h3><p>Both engines returned the same 2,000 IDs in the same order across all 24 graph runs. Recall@10 was 64.95% (1,299 of 2,000) against an exhaustive cosine search.</p></article>
+</div></section>
+<section id="results"><div class="line"><h2>Workloads</h2><div class="legend"><span class="net"><i></i>.NET 1.149</span><span class="rust"><i></i>Rust 0.117.0</span></div></div>
+<p class="hint">Rust / .NET divides Rust throughput by .NET throughput. A ratio above 1.00 favors Rust. Bars scale within each row. Expand a row for all six elapsed times and workload details.</p>
+<div class="controls"><button type="button" class="selected" data-tab="all" aria-pressed="true">All</button>
+<button type="button" data-tab="main" aria-pressed="false">One million rows</button>
+<button type="button" data-tab="variants" aria-pressed="false">Write strategies</button>
+<button type="button" data-tab="disk" aria-pressed="false">Disk · API</button>
+<button type="button" data-tab="memory" aria-pressed="false">Memory · API</button>
+<button type="button" data-tab="layout" aria-pressed="false">Layout &amp; contention</button>
+<input aria-label="Filter operations" placeholder="Find an operation" type="search" id="filter"></div>
+<div class="line hint"><span id="shown" aria-live="polite">66 of 66 cases</span><span>† In 29 cases at least one engine had a slowest run over 1.5× its fastest.</span></div>
+<p id="empty" hidden>No matches. Clear the search or select All.</p>
+<div class="panel" data-suite="main"><h3>One million rows</h3><p class="desc">Local disk. One million Int64 keys and 256-byte values. Reads and edits use the ordered base unless the operation specifies a new table.</p><div class="table"><table class="metrics" aria-label="One million rows"><thead><tr><th>Operation &amp; count</th><th class="net">.NET</th><th class="rust">Rust</th><th>Rust / .NET</th></tr></thead><tbody>
+<tr class="case" data-key="sequential insert seq one million rows rows/s"><td><button type="button" aria-expanded="false" aria-controls="main-seq">Sequential insert</button><small>1,000,000 · rows/s</small></td>
+<td class="metric net">1,294,455<div class="track" aria-hidden="true"><i style="width:63.360%"></i></div></td>
+<td class="metric rust">2,043,027<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.58×</span></td></tr><tr class="detail" hidden id="main-seq"><td colspan="4"><p>One transaction including commit. Increasing Int64 keys.</p>
+<p><strong class="net">.NET</strong> &nbsp; 703.704 · 735.955 · 903.000 · 838.889 · 713.923 · 809.096 ms &nbsp; <b>Median 772.526 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 438.821 · 563.165 · 526.255 · 573.581 · 408.138 · 452.685 ms &nbsp; <b>Median 489.470 ms</b></p>
+</td></tr>
+<tr class="case" data-key="batched insert batch one million rows rows/s"><td><button type="button" aria-expanded="false" aria-controls="main-batch">Batched insert</button><small>1,000,000 · rows/s</small></td>
+<td class="metric net">70,479<div class="track" aria-hidden="true"><i style="width:98.490%"></i></div></td>
+<td class="metric rust">71,559<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="">1.02×</span></td></tr><tr class="detail" hidden id="main-batch"><td colspan="4"><p>1,000 transactions of 1,000 sequential keys each. Commits are timed.</p>
+<p><strong class="net">.NET</strong> &nbsp; 14,125.104 · 14,206.420 · 14,345.100 · 14,170.737 · 13,884.809 · 14,241.650 ms &nbsp; <b>Median 14,188.578 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 13,833.603 · 14,005.209 · 14,084.192 · 14,260.984 · 13,730.042 · 13,943.575 ms &nbsp; <b>Median 13,974.392 ms</b></p>
+</td></tr>
+<tr class="case" data-key="random insert random one million rows rows/s"><td><button type="button" aria-expanded="false" aria-controls="main-random">Random insert<sup class="mark">†</sup></button><small>1,000,000 · rows/s</small></td>
+<td class="metric net">655,823<div class="track" aria-hidden="true"><i style="width:64.488%"></i></div></td>
+<td class="metric rust">1,016,976<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.55×</span></td></tr><tr class="detail" hidden id="main-random"><td colspan="4"><p>One transaction over the entire permutation, including commit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 1,537.827 · 1,003.433 · 1,511.776 · 1,885.273 · 997.587 · 3,430.148 ms &nbsp; <b>Median 1,524.802 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 1,178.959 · 903.003 · 1,063.612 · 1,162.389 · 855.398 · 788.911 ms &nbsp; <b>Median 983.307 ms</b></p>
+</td></tr>
+<tr class="case" data-key="random update update one million rows rows/s"><td><button type="button" aria-expanded="false" aria-controls="main-update">Random update<sup class="mark">†</sup></button><small>250,000 · rows/s</small></td>
+<td class="metric net">34,450<div class="track" aria-hidden="true"><i style="width:73.970%"></i></div></td>
+<td class="metric rust">46,574<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.35×</span></td></tr><tr class="detail" hidden id="main-update"><td colspan="4"><p>Replace existing values in a copy of the ordered table.</p>
+<p><strong class="net">.NET</strong> &nbsp; 6,886.735 · 6,996.243 · 8,129.607 · 7,517.354 · 5,626.598 · 12,925.663 ms &nbsp; <b>Median 7,256.798 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 5,274.912 · 5,883.890 · 5,460.726 · 5,664.403 · 4,874.954 · 4,680.940 ms &nbsp; <b>Median 5,367.819 ms</b></p>
+</td></tr>
+<tr class="case" data-key="random remove delete one million rows rows/s"><td><button type="button" aria-expanded="false" aria-controls="main-delete">Random remove<sup class="mark">†</sup></button><small>100,000 · rows/s</small></td>
+<td class="metric net">73,876<div class="track" aria-hidden="true"><i style="width:65.301%"></i></div></td>
+<td class="metric rust">113,131<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.53×</span></td></tr><tr class="detail" hidden id="main-delete"><td colspan="4"><p>Remove existing keys from an independent copy.</p>
+<p><strong class="net">.NET</strong> &nbsp; 1,111.109 · 1,334.763 · 1,372.474 · 1,388.960 · 902.394 · 1,950.736 ms &nbsp; <b>Median 1,353.618 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 900.211 · 887.764 · 888.726 · 880.096 · 791.360 · 833.444 ms &nbsp; <b>Median 883.930 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read point one million rows queries/s"><td><button type="button" aria-expanded="false" aria-controls="main-point">Point read<sup class="mark">†</sup></button><small>250,000 · queries/s</small></td>
+<td class="metric net">449,884<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">387,170<div class="track" aria-hidden="true"><i style="width:86.060%"></i></div></td>
+<td class="ratio"><span class="net">0.86×</span></td></tr><tr class="detail" hidden id="main-point"><td colspan="4"><p>All requests hit. Retrieve every value.</p>
+<p><strong class="net">.NET</strong> &nbsp; 567.752 · 401.206 · 641.915 · 543.644 · 399.454 · 924.581 ms &nbsp; <b>Median 555.698 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 755.416 · 631.046 · 674.500 · 660.376 · 610.268 · 518.293 ms &nbsp; <b>Median 645.711 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read · 90% hits mixed one million rows queries/s"><td><button type="button" aria-expanded="false" aria-controls="main-mixed">Point read · 90% hits<sup class="mark">†</sup></button><small>250,000 · queries/s</small></td>
+<td class="metric net">473,790<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">426,974<div class="track" aria-hidden="true"><i style="width:90.119%"></i></div></td>
+<td class="ratio"><span class="net">0.90×</span></td></tr><tr class="detail" hidden id="main-mixed"><td colspan="4"><p>Every tenth key is absent.</p>
+<p><strong class="net">.NET</strong> &nbsp; 466.516 · 384.366 · 663.939 · 588.802 · 377.536 · 929.186 ms &nbsp; <b>Median 527.659 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 560.104 · 616.340 · 610.928 · 622.820 · 552.883 · 447.067 ms &nbsp; <b>Median 585.516 ms</b></p>
+</td></tr>
+<tr class="case" data-key="range · 1,000 rows ranges one million rows rows/s"><td><button type="button" aria-expanded="false" aria-controls="main-ranges">Range · 1,000 rows<sup class="mark">†</sup></button><small>1,000,000 · rows/s</small></td>
+<td class="metric net">2,167,481<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">2,115,283<div class="track" aria-hidden="true"><i style="width:97.592%"></i></div></td>
+<td class="ratio"><span class="">0.98×</span></td></tr><tr class="detail" hidden id="main-ranges"><td colspan="4"><p>1,000 bounded scans. Throughput counts rows.</p>
+<p><strong class="net">.NET</strong> &nbsp; 468.748 · 371.805 · 453.983 · 497.929 · 361.632 · 906.346 ms &nbsp; <b>Median 461.365 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 436.991 · 503.927 · 481.935 · 609.285 · 463.565 · 381.180 ms &nbsp; <b>Median 472.750 ms</b></p>
+</td></tr>
+<tr class="case" data-key="composite prefix prefix one million rows rows/s"><td><button type="button" aria-expanded="false" aria-controls="main-prefix">Composite prefix<sup class="mark">†</sup></button><small>1,000,000 · rows/s</small></td>
+<td class="metric net">1,814,268<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">1,759,772<div class="track" aria-hidden="true"><i style="width:96.996%"></i></div></td>
+<td class="ratio"><span class="">0.97×</span></td></tr><tr class="detail" hidden id="main-prefix"><td colspan="4"><p>1,000 groups of 1,000 records, with a 4-byte group and an 8-byte record number.</p>
+<p><strong class="net">.NET</strong> &nbsp; 458.925 · 565.631 · 553.085 · 549.288 · 365.442 · 1,200.426 ms &nbsp; <b>Median 551.187 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 528.226 · 602.780 · 579.095 · 600.798 · 557.416 · 442.173 ms &nbsp; <b>Median 568.256 ms</b></p>
+</td></tr>
+<tr class="case" data-key="selectforward forward one million rows rows/s"><td><button type="button" aria-expanded="false" aria-controls="main-forward">SelectForward<sup class="mark">†</sup></button><small>1,000,000 · rows/s</small></td>
+<td class="metric net">2,166,705<div class="track" aria-hidden="true"><i style="width:88.147%"></i></div></td>
+<td class="metric rust">2,458,065<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.13×</span></td></tr><tr class="detail" hidden id="main-forward"><td colspan="4"><p>Full table in ascending key order.</p>
+<p><strong class="net">.NET</strong> &nbsp; 424.639 · 358.657 · 519.946 · 498.422 · 339.324 · 859.347 ms &nbsp; <b>Median 461.530 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 384.240 · 598.505 · 424.819 · 520.727 · 388.829 · 315.807 ms &nbsp; <b>Median 406.824 ms</b></p>
+</td></tr>
+<tr class="case" data-key="selectbackward backward one million rows rows/s"><td><button type="button" aria-expanded="false" aria-controls="main-backward">SelectBackward<sup class="mark">†</sup></button><small>1,000,000 · rows/s</small></td>
+<td class="metric net">2,258,231<div class="track" aria-hidden="true"><i style="width:89.550%"></i></div></td>
+<td class="metric rust">2,521,751<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.12×</span></td></tr><tr class="detail" hidden id="main-backward"><td colspan="4"><p>Full table in descending key order.</p>
+<p><strong class="net">.NET</strong> &nbsp; 436.375 · 391.011 · 449.274 · 549.384 · 349.433 · 780.370 ms &nbsp; <b>Median 442.824 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 406.565 · 523.300 · 386.534 · 506.328 · 284.190 · 293.067 ms &nbsp; <b>Median 396.550 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read · 4 threads read4 one million rows queries/s"><td><button type="button" aria-expanded="false" aria-controls="main-read4">Point read · 4 threads<sup class="mark">†</sup></button><small>400,000 · queries/s</small></td>
+<td class="metric net">1,207,661<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">1,112,082<div class="track" aria-hidden="true"><i style="width:92.086%"></i></div></td>
+<td class="ratio"><span class="net">0.92×</span></td></tr><tr class="detail" hidden id="main-read4"><td colspan="4"><p>Four readers request 100,000 values each from the shared table.</p>
+<p><strong class="net">.NET</strong> &nbsp; 316.888 · 268.529 · 345.549 · 373.846 · 259.433 · 548.888 ms &nbsp; <b>Median 331.219 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 364.578 · 366.276 · 354.793 · 367.053 · 288.282 · 259.779 ms &nbsp; <b>Median 359.686 ms</b></p>
+</td></tr>
+<tr class="case" data-key="insert · 20 writers parallel one million rows rows/s"><td><button type="button" aria-expanded="false" aria-controls="main-parallel">Insert · 20 writers</button><small>200,000 · rows/s</small></td>
+<td class="metric net">15,888<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">15,811<div class="track" aria-hidden="true"><i style="width:99.517%"></i></div></td>
+<td class="ratio"><span class="">1.00×</span></td></tr><tr class="detail" hidden id="main-parallel"><td colspan="4"><p>20 separate tables, 10,000 rows per writer, batches of 50.</p>
+<p><strong class="net">.NET</strong> &nbsp; 12,584.693 · 12,634.989 · 12,591.543 · 12,505.958 · 12,748.672 · 12,499.971 ms &nbsp; <b>Median 12,588.118 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 12,604.888 · 12,697.501 · 12,469.593 · 12,615.287 · 12,725.412 · 12,683.061 ms &nbsp; <b>Median 12,649.174 ms</b></p>
+</td></tr>
+</tbody></table></div></div>
+<div class="panel" data-suite="variants"><h3>Write strategies</h3><p class="desc">Local disk. RKS uses RandomKeySorter. The timing includes flushing and commit. Overwrite protection may increase persistent file size.</p><div class="table"><table class="metrics" aria-label="Write strategies"><thead><tr><th>Operation &amp; count</th><th class="net">.NET</th><th class="rust">Rust</th><th>Rust / .NET</th></tr></thead><tbody>
+<tr class="case" data-key="batches · no overwrite batch_append write strategies rows/s"><td><button type="button" aria-expanded="false" aria-controls="variants-batch_append">Batches · no overwrite</button><small>1,000,000 · rows/s</small></td>
+<td class="metric net">62,315<div class="track" aria-hidden="true"><i style="width:98.419%"></i></div></td>
+<td class="metric rust">63,317<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="">1.02×</span></td></tr><tr class="detail" hidden id="variants-batch_append"><td colspan="4"><p>Same sequential workload with overwrites disabled for each transaction.</p>
+<p><strong class="net">.NET</strong> &nbsp; 15,899.990 · 16,078.969 · 16,086.008 · 16,108.716 · 15,820.122 · 16,015.841 ms &nbsp; <b>Median 16,047.405 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 15,715.819 · 15,788.295 · 15,816.075 · 15,856.343 · 15,560.409 · 15,799.020 ms &nbsp; <b>Median 15,793.657 ms</b></p>
+</td></tr>
+<tr class="case" data-key="random insert · rks random_rks write strategies rows/s"><td><button type="button" aria-expanded="false" aria-controls="variants-random_rks">Random insert · RKS<sup class="mark">†</sup></button><small>1,000,000 · rows/s</small></td>
+<td class="metric net">364,450<div class="track" aria-hidden="true"><i style="width:77.175%"></i></div></td>
+<td class="metric rust">472,238<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.30×</span></td></tr><tr class="detail" hidden id="variants-random_rks"><td colspan="4"><p>Sort in groups of 100,000, then flush and commit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 2,521.888 · 2,032.602 · 2,965.830 · 3,313.268 · 1,996.395 · 6,105.108 ms &nbsp; <b>Median 2,743.859 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 2,141.805 · 2,104.608 · 2,130.545 · 2,212.144 · 1,846.705 · 1,369.718 ms &nbsp; <b>Median 2,117.576 ms</b></p>
+</td></tr>
+<tr class="case" data-key="update · rks update_rks write strategies rows/s"><td><button type="button" aria-expanded="false" aria-controls="variants-update_rks">Update · RKS<sup class="mark">†</sup></button><small>250,000 · rows/s</small></td>
+<td class="metric net">47,134<div class="track" aria-hidden="true"><i style="width:86.495%"></i></div></td>
+<td class="metric rust">54,493<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.16×</span></td></tr><tr class="detail" hidden id="variants-update_rks"><td colspan="4"><p>Same keys and updated values as the direct update.</p>
+<p><strong class="net">.NET</strong> &nbsp; 5,098.644 · 5,264.591 · 5,366.104 · 5,343.569 · 4,106.856 · 7,554.062 ms &nbsp; <b>Median 5,304.080 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 4,497.772 · 4,848.904 · 4,768.892 · 4,677.796 · 4,079.370 · 4,360.664 ms &nbsp; <b>Median 4,587.784 ms</b></p>
+</td></tr>
+<tr class="case" data-key="update · rks, no overwrite update_append write strategies rows/s"><td><button type="button" aria-expanded="false" aria-controls="variants-update_append">Update · RKS, no overwrite<sup class="mark">†</sup></button><small>250,000 · rows/s</small></td>
+<td class="metric net">166,683<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">161,944<div class="track" aria-hidden="true"><i style="width:97.157%"></i></div></td>
+<td class="ratio"><span class="">0.97×</span></td></tr><tr class="detail" hidden id="variants-update_append"><td colspan="4"><p>Relocate records instead of updating in place. Compare file sizes.</p>
+<p><strong class="net">.NET</strong> &nbsp; 1,399.180 · 1,530.936 · 1,659.700 · 1,468.771 · 1,105.404 · 2,988.429 ms &nbsp; <b>Median 1,499.853 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 1,837.823 · 1,387.168 · 1,614.160 · 1,788.901 · 1,473.318 · 1,444.466 ms &nbsp; <b>Median 1,543.739 ms</b></p>
+</td></tr>
+<tr class="case" data-key="remove · sorted delete_sorted write strategies rows/s"><td><button type="button" aria-expanded="false" aria-controls="variants-delete_sorted">Remove · sorted<sup class="mark">†</sup></button><small>100,000 · rows/s</small></td>
+<td class="metric net">142,746<div class="track" aria-hidden="true"><i style="width:93.212%"></i></div></td>
+<td class="metric rust">153,141<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.07×</span></td></tr><tr class="detail" hidden id="variants-delete_sorted"><td colspan="4"><p>Remove the selected keys in ascending order.</p>
+<p><strong class="net">.NET</strong> &nbsp; 619.618 · 735.914 · 702.532 · 698.557 · 489.963 · 835.425 ms &nbsp; <b>Median 700.544 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 777.400 · 471.097 · 675.862 · 739.455 · 541.949 · 630.121 ms &nbsp; <b>Median 652.992 ms</b></p>
+</td></tr>
+</tbody></table></div></div>
+<div class="panel" data-suite="disk"><h3>Disk · API</h3><p class="desc">100,000 Int64 keys on local disk. KV reads use the shuffled table. Nested tables have 25,000 Int32 pairs. Search uses separate fixtures.</p><div class="table"><table class="metrics" aria-label="Disk · API"><thead><tr><th>Operation &amp; count</th><th class="net">.NET</th><th class="rust">Rust</th><th>Rust / .NET</th></tr></thead><tbody>
+<tr class="case" data-key="sequential insert seq disk · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="disk-seq">Sequential insert</button><small>100,000 · rows/s</small></td>
+<td class="metric net">1,004,014<div class="track" aria-hidden="true"><i style="width:74.439%"></i></div></td>
+<td class="metric rust">1,348,773<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.34×</span></td></tr><tr class="detail" hidden id="disk-seq"><td colspan="4"><p>One commit for the full input.</p>
+<p><strong class="net">.NET</strong> &nbsp; 118.085 · 99.729 · 116.889 · 99.472 · 89.307 · 85.235 ms &nbsp; <b>Median 99.600 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 80.582 · 77.642 · 76.031 · 71.839 · 72.252 · 71.851 ms &nbsp; <b>Median 74.141 ms</b></p>
+</td></tr>
+<tr class="case" data-key="random insert random disk · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="disk-random">Random insert</button><small>100,000 · rows/s</small></td>
+<td class="metric net">726,587<div class="track" aria-hidden="true"><i style="width:65.237%"></i></div></td>
+<td class="metric rust">1,113,766<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.53×</span></td></tr><tr class="detail" hidden id="disk-random"><td colspan="4"><p>One shuffled permutation, including commit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 144.805 · 140.573 · 150.110 · 134.687 · 113.999 · 115.039 ms &nbsp; <b>Median 137.630 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 98.304 · 87.019 · 103.990 · 87.335 · 92.236 · 87.089 ms &nbsp; <b>Median 89.785 ms</b></p>
+</td></tr>
+<tr class="case" data-key="random update update disk · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="disk-update">Random update</button><small>25,000 · rows/s</small></td>
+<td class="metric net">73,678<div class="track" aria-hidden="true"><i style="width:74.487%"></i></div></td>
+<td class="metric rust">98,914<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.34×</span></td></tr><tr class="detail" hidden id="disk-update"><td colspan="4"><p>Update one quarter of the shuffled data.</p>
+<p><strong class="net">.NET</strong> &nbsp; 369.368 · 355.237 · 379.041 · 308.199 · 323.389 · 305.050 ms &nbsp; <b>Median 339.313 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 248.439 · 256.130 · 260.374 · 303.907 · 246.991 · 249.360 ms &nbsp; <b>Median 252.745 ms</b></p>
+</td></tr>
+<tr class="case" data-key="random remove delete disk · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="disk-delete">Random remove</button><small>10,000 · rows/s</small></td>
+<td class="metric net">295,965<div class="track" aria-hidden="true"><i style="width:65.659%"></i></div></td>
+<td class="metric rust">450,758<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.52×</span></td></tr><tr class="detail" hidden id="disk-delete"><td colspan="4"><p>Remove one tenth of the data after updates.</p>
+<p><strong class="net">.NET</strong> &nbsp; 36.544 · 36.115 · 33.696 · 31.439 · 33.879 · 29.954 ms &nbsp; <b>Median 33.788 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 22.021 · 22.342 · 22.027 · 24.633 · 21.989 · 22.473 ms &nbsp; <b>Median 22.185 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read point disk · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="disk-point">Point read</button><small>100,000 · queries/s</small></td>
+<td class="metric net">1,422,540<div class="track" aria-hidden="true"><i style="width:79.839%"></i></div></td>
+<td class="metric rust">1,781,771<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.25×</span></td></tr><tr class="detail" hidden id="disk-point"><td colspan="4"><p>Random keys, all hits. Read the value on each hit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 74.098 · 72.329 · 72.287 · 68.307 · 60.624 · 54.285 ms &nbsp; <b>Median 70.297 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 63.135 · 48.168 · 65.723 · 66.272 · 46.407 · 49.113 ms &nbsp; <b>Median 56.124 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read · 90% hits mixed disk · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="disk-mixed">Point read · 90% hits</button><small>100,000 · queries/s</small></td>
+<td class="metric net">1,813,018<div class="track" aria-hidden="true"><i style="width:94.260%"></i></div></td>
+<td class="metric rust">1,923,428<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.06×</span></td></tr><tr class="detail" hidden id="disk-mixed"><td colspan="4"><p>Same sequence with every tenth key replaced by an absent key.</p>
+<p><strong class="net">.NET</strong> &nbsp; 62.054 · 49.208 · 60.012 · 59.457 · 50.856 · 46.645 ms &nbsp; <b>Median 55.157 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 59.200 · 49.096 · 60.819 · 54.885 · 42.359 · 46.787 ms &nbsp; <b>Median 51.990 ms</b></p>
+</td></tr>
+<tr class="case" data-key="selectforward forward disk · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="disk-forward">SelectForward</button><small>100,000 · rows/s</small></td>
+<td class="metric net">1,573,823<div class="track" aria-hidden="true"><i style="width:62.612%"></i></div></td>
+<td class="metric rust">2,513,627<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.60×</span></td></tr><tr class="detail" hidden id="disk-forward"><td colspan="4"><p>Shuffled insertion, ascending key order, all values consumed.</p>
+<p><strong class="net">.NET</strong> &nbsp; 74.341 · 56.347 · 73.865 · 69.355 · 57.724 · 54.856 ms &nbsp; <b>Median 63.540 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 43.925 · 39.625 · 54.267 · 39.941 · 36.834 · 38.038 ms &nbsp; <b>Median 39.783 ms</b></p>
+</td></tr>
+<tr class="case" data-key="selectbackward backward disk · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="disk-backward">SelectBackward<sup class="mark">†</sup></button><small>100,000 · rows/s</small></td>
+<td class="metric net">1,631,844<div class="track" aria-hidden="true"><i style="width:61.842%"></i></div></td>
+<td class="metric rust">2,638,710<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.62×</span></td></tr><tr class="detail" hidden id="disk-backward"><td colspan="4"><p>Shuffled insertion, descending key order, all values consumed.</p>
+<p><strong class="net">.NET</strong> &nbsp; 73.001 · 57.011 · 77.659 · 63.279 · 59.281 · 56.880 ms &nbsp; <b>Median 61.280 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 53.024 · 37.062 · 53.579 · 38.733 · 35.714 · 36.746 ms &nbsp; <b>Median 37.897 ms</b></p>
+</td></tr>
+<tr class="case" data-key="range · 32 rows range32 disk · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="disk-range32">Range · 32 rows<sup class="mark">†</sup></button><small>3,125 · queries/s</small></td>
+<td class="metric net">29,042<div class="track" aria-hidden="true"><i style="width:60.410%"></i></div></td>
+<td class="metric rust">48,074<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.66×</span></td></tr><tr class="detail" hidden id="disk-range32"><td colspan="4"><p>3,125 bounded scans. Throughput counts requests.</p>
+<p><strong class="net">.NET</strong> &nbsp; 151.240 · 100.990 · 150.364 · 109.145 · 106.064 · 102.403 ms &nbsp; <b>Median 107.604 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 95.662 · 63.727 · 122.927 · 66.280 · 61.307 · 62.461 ms &nbsp; <b>Median 65.004 ms</b></p>
+</td></tr>
+<tr class="case" data-key="range · 1,000 rows range1000 disk · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="disk-range1000">Range · 1,000 rows<sup class="mark">†</sup></button><small>100 · queries/s</small></td>
+<td class="metric net">1,459<div class="track" aria-hidden="true"><i style="width:56.782%"></i></div></td>
+<td class="metric rust">2,570<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.76×</span></td></tr><tr class="detail" hidden id="disk-range1000"><td colspan="4"><p>100 bounded scans. Throughput counts requests.</p>
+<p><strong class="net">.NET</strong> &nbsp; 79.261 · 69.347 · 95.045 · 67.720 · 58.880 · 58.007 ms &nbsp; <b>Median 68.534 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 51.311 · 38.821 · 60.423 · 39.009 · 37.410 · 38.044 ms &nbsp; <b>Median 38.915 ms</b></p>
+</td></tr>
+<tr class="case" data-key="prefix · 256 rows prefix disk · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="disk-prefix">Prefix · 256 rows</button><small>390 · queries/s</small></td>
+<td class="metric net">5,101<div class="track" aria-hidden="true"><i style="width:66.895%"></i></div></td>
+<td class="metric rust">7,626<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.49×</span></td></tr><tr class="detail" hidden id="disk-prefix"><td colspan="4"><p>390 seven-byte prefixes, each matching 256 records.</p>
+<p><strong class="net">.NET</strong> &nbsp; 90.263 · 78.136 · 82.433 · 74.770 · 62.010 · 61.645 ms &nbsp; <b>Median 76.453 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 58.244 · 46.125 · 56.160 · 57.279 · 43.971 · 43.849 ms &nbsp; <b>Median 51.143 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read · 4 threads read4 disk · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="disk-read4">Point read · 4 threads</button><small>100,000 · queries/s</small></td>
+<td class="metric net">3,230,971<div class="track" aria-hidden="true"><i style="width:83.288%"></i></div></td>
+<td class="metric rust">3,879,292<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.20×</span></td></tr><tr class="detail" hidden id="disk-read4"><td colspan="4"><p>Four readers share 100,000 requests evenly. Includes starting and joining threads.</p>
+<p><strong class="net">.NET</strong> &nbsp; 36.931 · 33.230 · 31.750 · 30.151 · 29.364 · 29.503 ms &nbsp; <b>Median 30.950 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 28.073 · 21.690 · 27.031 · 28.943 · 24.525 · 20.971 ms &nbsp; <b>Median 25.778 ms</b></p>
+</td></tr>
+<tr class="case" data-key="insert · 4 writers write4 disk · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="disk-write4">Insert · 4 writers</button><small>100,000 · rows/s</small></td>
+<td class="metric net">692,870<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">652,377<div class="track" aria-hidden="true"><i style="width:94.156%"></i></div></td>
+<td class="ratio"><span class="net">0.94×</span></td></tr><tr class="detail" hidden id="disk-write4"><td colspan="4"><p>Four separate tables, 25,000 rows per writer, with commit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 144.244 · 151.456 · 144.411 · 143.322 · 141.046 · 150.076 ms &nbsp; <b>Median 144.327 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 161.358 · 149.976 · 152.604 · 159.686 · 150.212 · 153.967 ms &nbsp; <b>Median 153.286 ms</b></p>
+</td></tr>
+<tr class="case" data-key="nested · insert nested_insert disk · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="disk-nested_insert">Nested · insert</button><small>25,000 · rows/s</small></td>
+<td class="metric net">549,328<div class="track" aria-hidden="true"><i style="width:97.902%"></i></div></td>
+<td class="metric rust">561,102<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="">1.02×</span></td></tr><tr class="detail" hidden id="disk-nested_insert"><td colspan="4"><p>Two levels of nesting. Insert a permutation of Int32 keys, then commit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 50.203 · 47.063 · 46.017 · 45.004 · 44.410 · 44.464 ms &nbsp; <b>Median 45.510 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 46.789 · 44.576 · 44.235 · 46.504 · 44.535 · 44.266 ms &nbsp; <b>Median 44.555 ms</b></p>
+</td></tr>
+<tr class="case" data-key="nested · point read nested_select disk · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="disk-nested_select">Nested · point read</button><small>25,000 · queries/s</small></td>
+<td class="metric net">1,416,511<div class="track" aria-hidden="true"><i style="width:45.164%"></i></div></td>
+<td class="metric rust">3,136,369<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">2.21×</span></td></tr><tr class="detail" hidden id="disk-nested_select"><td colspan="4"><p>Retrieve each value in a different permutation.</p>
+<p><strong class="net">.NET</strong> &nbsp; 18.144 · 17.154 · 19.939 · 14.937 · 21.504 · 14.735 ms &nbsp; <b>Median 17.649 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 9.086 · 7.990 · 7.952 · 8.989 · 7.726 · 7.820 ms &nbsp; <b>Median 7.971 ms</b></p>
+</td></tr>
+<tr class="case" data-key="nested · selectforward nested_scan disk · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="disk-nested_scan">Nested · SelectForward<sup class="mark">†</sup></button><small>25,000 · rows/s</small></td>
+<td class="metric net">1,777,361<div class="track" aria-hidden="true"><i style="width:30.538%"></i></div></td>
+<td class="metric rust">5,820,180<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">3.27×</span></td></tr><tr class="detail" hidden id="disk-nested_scan"><td colspan="4"><p>Full ordered traversal after inserting a permutation.</p>
+<p><strong class="net">.NET</strong> &nbsp; 13.830 · 14.301 · 17.333 · 10.535 · 15.879 · 11.032 ms &nbsp; <b>Median 14.066 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 5.126 · 4.235 · 4.160 · 6.443 · 4.286 · 4.305 ms &nbsp; <b>Median 4.295 ms</b></p>
+</td></tr>
+<tr class="case" data-key="wabi · index documents text_insert disk · api docs/s"><td><button type="button" aria-expanded="false" aria-controls="disk-text_insert">WABI · index documents<sup class="mark">†</sup></button><small>10,000 · docs/s</small></td>
+<td class="metric net">24,630<div class="track" aria-hidden="true"><i style="width:33.647%"></i></div></td>
+<td class="metric rust">73,202<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">2.97×</span></td></tr><tr class="detail" hidden id="disk-text_insert"><td colspan="4"><p>Synchronous text indexing and commit. One searchable word and one tag per document.</p>
+<p><strong class="net">.NET</strong> &nbsp; 406.078 · 407.099 · 405.935 · 404.574 · 404.161 · 407.268 ms &nbsp; <b>Median 406.007 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 131.265 · 215.191 · 134.781 · 131.043 · 146.134 · 138.434 ms &nbsp; <b>Median 136.608 ms</b></p>
+</td></tr>
+<tr class="case" data-key="wabi · exact tag exact disk · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="disk-exact">WABI · exact tag<sup class="mark">†</sup></button><small>200 · queries/s</small></td>
+<td class="metric net">13,455<div class="track" aria-hidden="true"><i style="width:84.890%"></i></div></td>
+<td class="metric rust">15,850<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.18×</span></td></tr><tr class="detail" hidden id="disk-exact"><td colspan="4"><p>Two passes through 100 tags in a single transaction, 100 IDs per request. Reuses one block.</p>
+<p><strong class="net">.NET</strong> &nbsp; 16.044 · 15.451 · 14.062 · 14.220 · 14.278 · 15.580 ms &nbsp; <b>Median 14.864 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 12.468 · 22.933 · 12.704 · 12.602 · 12.635 · 12.288 ms &nbsp; <b>Median 12.618 ms</b></p>
+</td></tr>
+<tr class="case" data-key="wabi · substring substring disk · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="disk-substring">WABI · substring<sup class="mark">†</sup></button><small>200 · queries/s</small></td>
+<td class="metric net">13,484<div class="track" aria-hidden="true"><i style="width:75.049%"></i></div></td>
+<td class="metric rust">17,967<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.33×</span></td></tr><tr class="detail" hidden id="disk-substring"><td colspan="4"><p>Two passes through 100 substrings in the same transaction. Read all matching IDs.</p>
+<p><strong class="net">.NET</strong> &nbsp; 14.859 · 15.172 · 14.512 · 14.674 · 14.807 · 15.376 ms &nbsp; <b>Median 14.833 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 11.041 · 21.223 · 11.187 · 10.988 · 11.077 · 11.813 ms &nbsp; <b>Median 11.132 ms</b></p>
+</td></tr>
+<tr class="case" data-key="hnsw · build graph vector_insert disk · api vectors/s"><td><button type="button" aria-expanded="false" aria-controls="disk-vector_insert">HNSW · build graph</button><small>10,000 · vectors/s</small></td>
+<td class="metric net">4,799<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">4,699<div class="track" aria-hidden="true"><i style="width:97.904%"></i></div></td>
+<td class="ratio"><span class="">0.98×</span></td></tr><tr class="detail" hidden id="disk-vector_insert"><td colspan="4"><p>10,000 vectors with 32 float coordinates, one worker, no quantization. Includes commit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 2,080.493 · 2,093.129 · 2,067.345 · 2,086.736 · 2,069.943 · 2,267.943 ms &nbsp; <b>Median 2,083.615 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 2,059.213 · 2,250.705 · 2,127.561 · 2,077.700 · 2,238.613 · 2,128.866 ms &nbsp; <b>Median 2,128.214 ms</b></p>
+</td></tr>
+<tr class="case" data-key="hnsw · top 10 knn disk · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="disk-knn">HNSW · top 10</button><small>200 · queries/s</small></td>
+<td class="metric net">2,788<div class="track" aria-hidden="true"><i style="width:89.030%"></i></div></td>
+<td class="metric rust">3,131<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.12×</span></td></tr><tr class="detail" hidden id="disk-knn"><td colspan="4"><p>200 different queries, 10 IDs each. Compare the returned order and recall against an exact search.</p>
+<p><strong class="net">.NET</strong> &nbsp; 73.037 · 71.910 · 69.080 · 72.778 · 70.562 · 71.564 ms &nbsp; <b>Median 71.737 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 60.249 · 64.195 · 63.540 · 61.900 · 68.425 · 67.438 ms &nbsp; <b>Median 63.867 ms</b></p>
+</td></tr>
+</tbody></table></div></div>
+<div class="panel" data-suite="memory"><h3>Memory · API</h3><p class="desc">The same API workloads run with in-memory storage, including search and nested tables.</p><div class="table"><table class="metrics" aria-label="Memory · API"><thead><tr><th>Operation &amp; count</th><th class="net">.NET</th><th class="rust">Rust</th><th>Rust / .NET</th></tr></thead><tbody>
+<tr class="case" data-key="sequential insert seq memory · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="memory-seq">Sequential insert</button><small>100,000 · rows/s</small></td>
+<td class="metric net">2,574,443<div class="track" aria-hidden="true"><i style="width:71.886%"></i></div></td>
+<td class="metric rust">3,581,264<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.39×</span></td></tr><tr class="detail" hidden id="memory-seq"><td colspan="4"><p>One commit for the full input.</p>
+<p><strong class="net">.NET</strong> &nbsp; 38.522 · 38.786 · 38.970 · 38.996 · 38.835 · 38.852 ms &nbsp; <b>Median 38.843 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 28.321 · 27.619 · 27.658 · 27.961 · 27.885 · 28.360 ms &nbsp; <b>Median 27.923 ms</b></p>
+</td></tr>
+<tr class="case" data-key="random insert random memory · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="memory-random">Random insert</button><small>100,000 · rows/s</small></td>
+<td class="metric net">1,606,000<div class="track" aria-hidden="true"><i style="width:88.093%"></i></div></td>
+<td class="metric rust">1,823,064<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.14×</span></td></tr><tr class="detail" hidden id="memory-random"><td colspan="4"><p>One shuffled permutation, including commit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 60.849 · 62.411 · 61.781 · 64.486 · 62.122 · 62.428 ms &nbsp; <b>Median 62.267 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 54.236 · 55.470 · 53.681 · 54.117 · 57.385 · 59.344 ms &nbsp; <b>Median 54.853 ms</b></p>
+</td></tr>
+<tr class="case" data-key="random update update memory · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="memory-update">Random update</button><small>25,000 · rows/s</small></td>
+<td class="metric net">389,097<div class="track" aria-hidden="true"><i style="width:19.779%"></i></div></td>
+<td class="metric rust">1,967,226<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">5.06×</span></td></tr><tr class="detail" hidden id="memory-update"><td colspan="4"><p>Update one quarter of the shuffled data.</p>
+<p><strong class="net">.NET</strong> &nbsp; 62.123 · 65.378 · 64.839 · 64.834 · 62.863 · 63.669 ms &nbsp; <b>Median 64.251 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 12.620 · 12.849 · 12.600 · 12.845 · 12.582 · 12.796 ms &nbsp; <b>Median 12.708 ms</b></p>
+</td></tr>
+<tr class="case" data-key="random remove delete memory · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="memory-delete">Random remove</button><small>10,000 · rows/s</small></td>
+<td class="metric net">1,287,689<div class="track" aria-hidden="true"><i style="width:75.915%"></i></div></td>
+<td class="metric rust">1,696,223<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.32×</span></td></tr><tr class="detail" hidden id="memory-delete"><td colspan="4"><p>Remove one tenth of the data after updates.</p>
+<p><strong class="net">.NET</strong> &nbsp; 7.699 · 8.296 · 7.586 · 7.974 · 7.833 · 7.439 ms &nbsp; <b>Median 7.766 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 5.937 · 6.679 · 5.854 · 6.219 · 5.672 · 5.705 ms &nbsp; <b>Median 5.895 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read point memory · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="memory-point">Point read</button><small>100,000 · queries/s</small></td>
+<td class="metric net">2,663,031<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">2,488,726<div class="track" aria-hidden="true"><i style="width:93.455%"></i></div></td>
+<td class="ratio"><span class="net">0.93×</span></td></tr><tr class="detail" hidden id="memory-point"><td colspan="4"><p>Random keys, all hits. Read the value on each hit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 37.490 · 36.917 · 36.508 · 38.333 · 39.125 · 37.612 ms &nbsp; <b>Median 37.551 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 41.056 · 40.876 · 40.167 · 40.195 · 40.056 · 39.924 ms &nbsp; <b>Median 40.181 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read · 90% hits mixed memory · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="memory-mixed">Point read · 90% hits</button><small>100,000 · queries/s</small></td>
+<td class="metric net">3,134,737<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">2,594,199<div class="track" aria-hidden="true"><i style="width:82.756%"></i></div></td>
+<td class="ratio"><span class="net">0.83×</span></td></tr><tr class="detail" hidden id="memory-mixed"><td colspan="4"><p>Same sequence with every tenth key replaced by an absent key.</p>
+<p><strong class="net">.NET</strong> &nbsp; 32.462 · 31.364 · 30.424 · 30.629 · 33.135 · 32.437 ms &nbsp; <b>Median 31.901 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 38.333 · 38.763 · 38.985 · 39.391 · 37.589 · 37.266 ms &nbsp; <b>Median 38.548 ms</b></p>
+</td></tr>
+<tr class="case" data-key="selectforward forward memory · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="memory-forward">SelectForward</button><small>100,000 · rows/s</small></td>
+<td class="metric net">2,954,786<div class="track" aria-hidden="true"><i style="width:80.227%"></i></div></td>
+<td class="metric rust">3,683,011<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.25×</span></td></tr><tr class="detail" hidden id="memory-forward"><td colspan="4"><p>Shuffled insertion, ascending key order, all values consumed.</p>
+<p><strong class="net">.NET</strong> &nbsp; 33.748 · 33.937 · 33.656 · 33.750 · 34.661 · 34.838 ms &nbsp; <b>Median 33.843 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 27.606 · 27.471 · 26.990 · 27.255 · 27.049 · 26.594 ms &nbsp; <b>Median 27.152 ms</b></p>
+</td></tr>
+<tr class="case" data-key="selectbackward backward memory · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="memory-backward">SelectBackward</button><small>100,000 · rows/s</small></td>
+<td class="metric net">2,864,743<div class="track" aria-hidden="true"><i style="width:76.598%"></i></div></td>
+<td class="metric rust">3,739,989<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.31×</span></td></tr><tr class="detail" hidden id="memory-backward"><td colspan="4"><p>Shuffled insertion, descending key order, all values consumed.</p>
+<p><strong class="net">.NET</strong> &nbsp; 34.835 · 34.929 · 34.338 · 34.885 · 34.969 · 35.771 ms &nbsp; <b>Median 34.907 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 27.433 · 27.812 · 26.540 · 26.562 · 26.915 · 26.290 ms &nbsp; <b>Median 26.738 ms</b></p>
+</td></tr>
+<tr class="case" data-key="range · 32 rows range32 memory · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="memory-range32">Range · 32 rows</button><small>3,125 · queries/s</small></td>
+<td class="metric net">49,535<div class="track" aria-hidden="true"><i style="width:47.515%"></i></div></td>
+<td class="metric rust">104,251<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">2.10×</span></td></tr><tr class="detail" hidden id="memory-range32"><td colspan="4"><p>3,125 bounded scans. Throughput counts requests.</p>
+<p><strong class="net">.NET</strong> &nbsp; 79.317 · 63.864 · 62.311 · 62.044 · 61.630 · 63.985 ms &nbsp; <b>Median 63.087 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 29.961 · 30.400 · 30.365 · 29.990 · 29.571 · 29.699 ms &nbsp; <b>Median 29.976 ms</b></p>
+</td></tr>
+<tr class="case" data-key="range · 1,000 rows range1000 memory · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="memory-range1000">Range · 1,000 rows</button><small>100 · queries/s</small></td>
+<td class="metric net">2,708<div class="track" aria-hidden="true"><i style="width:75.895%"></i></div></td>
+<td class="metric rust">3,568<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.32×</span></td></tr><tr class="detail" hidden id="memory-range1000"><td colspan="4"><p>100 bounded scans. Throughput counts requests.</p>
+<p><strong class="net">.NET</strong> &nbsp; 37.595 · 51.934 · 36.242 · 36.465 · 37.090 · 36.761 ms &nbsp; <b>Median 36.926 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 27.846 · 28.288 · 29.125 · 28.203 · 27.662 · 27.745 ms &nbsp; <b>Median 28.025 ms</b></p>
+</td></tr>
+<tr class="case" data-key="prefix · 256 rows prefix memory · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="memory-prefix">Prefix · 256 rows</button><small>390 · queries/s</small></td>
+<td class="metric net">9,761<div class="track" aria-hidden="true"><i style="width:84.110%"></i></div></td>
+<td class="metric rust">11,605<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.19×</span></td></tr><tr class="detail" hidden id="memory-prefix"><td colspan="4"><p>390 seven-byte prefixes, each matching 256 records.</p>
+<p><strong class="net">.NET</strong> &nbsp; 39.580 · 46.508 · 39.650 · 39.323 · 40.259 · 40.358 ms &nbsp; <b>Median 39.954 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 33.938 · 33.284 · 34.340 · 33.927 · 32.889 · 32.933 ms &nbsp; <b>Median 33.605 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read · 4 threads read4 memory · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="memory-read4">Point read · 4 threads</button><small>100,000 · queries/s</small></td>
+<td class="metric net">2,737,012<div class="track" aria-hidden="true"><i style="width:67.863%"></i></div></td>
+<td class="metric rust">4,033,153<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.47×</span></td></tr><tr class="detail" hidden id="memory-read4"><td colspan="4"><p>Four readers share 100,000 requests evenly. Includes starting and joining threads.</p>
+<p><strong class="net">.NET</strong> &nbsp; 36.620 · 38.110 · 35.987 · 36.804 · 36.452 · 35.276 ms &nbsp; <b>Median 36.536 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 23.764 · 24.820 · 24.659 · 25.062 · 26.113 · 24.769 ms &nbsp; <b>Median 24.794 ms</b></p>
+</td></tr>
+<tr class="case" data-key="insert · 4 writers write4 memory · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="memory-write4">Insert · 4 writers</button><small>100,000 · rows/s</small></td>
+<td class="metric net">3,501,033<div class="track" aria-hidden="true"><i style="width:52.310%"></i></div></td>
+<td class="metric rust">6,692,858<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.91×</span></td></tr><tr class="detail" hidden id="memory-write4"><td colspan="4"><p>Four separate tables, 25,000 rows per writer, with commit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 27.761 · 30.939 · 29.880 · 27.814 · 27.992 · 29.134 ms &nbsp; <b>Median 28.563 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 13.630 · 15.276 · 14.363 · 14.870 · 15.870 · 15.012 ms &nbsp; <b>Median 14.941 ms</b></p>
+</td></tr>
+<tr class="case" data-key="nested · insert nested_insert memory · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="memory-nested_insert">Nested · insert</button><small>25,000 · rows/s</small></td>
+<td class="metric net">2,541,541<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">2,445,825<div class="track" aria-hidden="true"><i style="width:96.234%"></i></div></td>
+<td class="ratio"><span class="">0.96×</span></td></tr><tr class="detail" hidden id="memory-nested_insert"><td colspan="4"><p>Two levels of nesting. Insert a permutation of Int32 keys, then commit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 9.874 · 10.396 · 9.651 · 9.683 · 9.799 · 10.138 ms &nbsp; <b>Median 9.837 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 10.126 · 10.288 · 10.166 · 10.298 · 10.206 · 10.237 ms &nbsp; <b>Median 10.222 ms</b></p>
+</td></tr>
+<tr class="case" data-key="nested · point read nested_select memory · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="memory-nested_select">Nested · point read</button><small>25,000 · queries/s</small></td>
+<td class="metric net">2,795,701<div class="track" aria-hidden="true"><i style="width:58.148%"></i></div></td>
+<td class="metric rust">4,807,877<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.72×</span></td></tr><tr class="detail" hidden id="memory-nested_select"><td colspan="4"><p>Retrieve each value in a different permutation.</p>
+<p><strong class="net">.NET</strong> &nbsp; 8.758 · 9.235 · 8.867 · 8.976 · 8.908 · 9.368 ms &nbsp; <b>Median 8.942 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 5.203 · 5.400 · 5.148 · 5.197 · 5.129 · 5.260 ms &nbsp; <b>Median 5.200 ms</b></p>
+</td></tr>
+<tr class="case" data-key="nested · selectforward nested_scan memory · api rows/s"><td><button type="button" aria-expanded="false" aria-controls="memory-nested_scan">Nested · SelectForward</button><small>25,000 · rows/s</small></td>
+<td class="metric net">4,268,798<div class="track" aria-hidden="true"><i style="width:54.222%"></i></div></td>
+<td class="metric rust">7,872,776<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.84×</span></td></tr><tr class="detail" hidden id="memory-nested_scan"><td colspan="4"><p>Full ordered traversal after inserting a permutation.</p>
+<p><strong class="net">.NET</strong> &nbsp; 5.676 · 5.911 · 5.589 · 6.116 · 5.863 · 5.850 ms &nbsp; <b>Median 5.856 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 3.173 · 3.183 · 3.162 · 3.178 · 3.160 · 3.202 ms &nbsp; <b>Median 3.175 ms</b></p>
+</td></tr>
+<tr class="case" data-key="wabi · index documents text_insert memory · api docs/s"><td><button type="button" aria-expanded="false" aria-controls="memory-text_insert">WABI · index documents</button><small>10,000 · docs/s</small></td>
+<td class="metric net">31,977<div class="track" aria-hidden="true"><i style="width:29.822%"></i></div></td>
+<td class="metric rust">107,226<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">3.35×</span></td></tr><tr class="detail" hidden id="memory-text_insert"><td colspan="4"><p>Synchronous text indexing and commit. One searchable word and one tag per document.</p>
+<p><strong class="net">.NET</strong> &nbsp; 297.241 · 313.306 · 309.044 · 312.148 · 345.085 · 397.169 ms &nbsp; <b>Median 312.727 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 95.883 · 90.369 · 90.638 · 90.461 · 114.455 · 119.877 ms &nbsp; <b>Median 93.261 ms</b></p>
+</td></tr>
+<tr class="case" data-key="wabi · exact tag exact memory · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="memory-exact">WABI · exact tag<sup class="mark">†</sup></button><small>200 · queries/s</small></td>
+<td class="metric net">20,333<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">20,135<div class="track" aria-hidden="true"><i style="width:99.028%"></i></div></td>
+<td class="ratio"><span class="">0.99×</span></td></tr><tr class="detail" hidden id="memory-exact"><td colspan="4"><p>Two passes through 100 tags in a single transaction, 100 IDs per request. Reuses one block.</p>
+<p><strong class="net">.NET</strong> &nbsp; 9.553 · 10.120 · 9.349 · 9.494 · 16.304 · 11.621 ms &nbsp; <b>Median 9.836 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 9.736 · 9.396 · 9.655 · 10.129 · 13.584 · 12.237 ms &nbsp; <b>Median 9.933 ms</b></p>
+</td></tr>
+<tr class="case" data-key="wabi · substring substring memory · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="memory-substring">WABI · substring<sup class="mark">†</sup></button><small>200 · queries/s</small></td>
+<td class="metric net">21,869<div class="track" aria-hidden="true"><i style="width:94.730%"></i></div></td>
+<td class="metric rust">23,086<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.06×</span></td></tr><tr class="detail" hidden id="memory-substring"><td colspan="4"><p>Two passes through 100 substrings in the same transaction. Read all matching IDs.</p>
+<p><strong class="net">.NET</strong> &nbsp; 9.018 · 9.273 · 8.801 · 8.752 · 15.833 · 10.921 ms &nbsp; <b>Median 9.145 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 8.689 · 8.605 · 8.637 · 8.631 · 10.636 · 10.714 ms &nbsp; <b>Median 8.663 ms</b></p>
+</td></tr>
+<tr class="case" data-key="hnsw · build graph vector_insert memory · api vectors/s"><td><button type="button" aria-expanded="false" aria-controls="memory-vector_insert">HNSW · build graph</button><small>10,000 · vectors/s</small></td>
+<td class="metric net">4,711<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">4,661<div class="track" aria-hidden="true"><i style="width:98.942%"></i></div></td>
+<td class="ratio"><span class="">0.99×</span></td></tr><tr class="detail" hidden id="memory-vector_insert"><td colspan="4"><p>10,000 vectors with 32 float coordinates, one worker, no quantization. Includes commit.</p>
+<p><strong class="net">.NET</strong> &nbsp; 2,073.142 · 2,024.083 · 2,034.771 · 2,172.586 · 2,735.913 · 2,449.017 ms &nbsp; <b>Median 2,122.864 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 2,032.976 · 2,079.404 · 2,114.365 · 2,176.779 · 2,365.293 · 2,351.680 ms &nbsp; <b>Median 2,145.572 ms</b></p>
+</td></tr>
+<tr class="case" data-key="hnsw · top 10 knn memory · api queries/s"><td><button type="button" aria-expanded="false" aria-controls="memory-knn">HNSW · top 10</button><small>200 · queries/s</small></td>
+<td class="metric net">2,555<div class="track" aria-hidden="true"><i style="width:69.309%"></i></div></td>
+<td class="metric rust">3,686<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.44×</span></td></tr><tr class="detail" hidden id="memory-knn"><td colspan="4"><p>200 different queries, 10 IDs each. Compare the returned order and recall against an exact search.</p>
+<p><strong class="net">.NET</strong> &nbsp; 72.674 · 68.425 · 68.271 · 83.911 · 89.425 · 93.670 ms &nbsp; <b>Median 78.293 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 53.261 · 50.790 · 55.266 · 49.842 · 63.642 · 70.561 ms &nbsp; <b>Median 54.263 ms</b></p>
+</td></tr>
+</tbody></table></div></div>
+<div class="panel" data-suite="layout"><h3>Layout &amp; contention</h3><p class="desc">Reopen on local disk. The first two cases scan by key. Each point-read case uses the same total of 100,000 successful requests across all workers.</p><div class="table"><table class="metrics" aria-label="Layout &amp; contention"><thead><tr><th>Operation &amp; count</th><th class="net">.NET</th><th class="rust">Rust</th><th>Rust / .NET</th></tr></thead><tbody>
+<tr class="case" data-key="scan after ordered insert ordered layout &amp; contention rows/s"><td><button type="button" aria-expanded="false" aria-controls="layout-ordered">Scan after ordered insert<sup class="mark">†</sup></button><small>100,000 · rows/s</small></td>
+<td class="metric net">1,993,742<div class="track" aria-hidden="true"><i style="width:79.583%"></i></div></td>
+<td class="metric rust">2,505,236<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.26×</span></td></tr><tr class="detail" hidden id="layout-ordered"><td colspan="4"><p>Increasing key order at insertion. All values read after reopening.</p>
+<p><strong class="net">.NET</strong> &nbsp; 74.550 · 55.146 · 38.830 · 34.629 · 45.168 · 57.051 ms &nbsp; <b>Median 50.157 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 92.235 · 61.680 · 34.712 · 31.540 · 32.773 · 45.120 ms &nbsp; <b>Median 39.916 ms</b></p>
+</td></tr>
+<tr class="case" data-key="scan after random insert shuffled layout &amp; contention rows/s"><td><button type="button" aria-expanded="false" aria-controls="layout-shuffled">Scan after random insert<sup class="mark">†</sup></button><small>100,000 · rows/s</small></td>
+<td class="metric net">1,050,356<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">1,038,444<div class="track" aria-hidden="true"><i style="width:98.866%"></i></div></td>
+<td class="ratio"><span class="">0.99×</span></td></tr><tr class="detail" hidden id="layout-shuffled"><td colspan="4"><p>Random insertion. Same input values, same ordered traversal after reopening.</p>
+<p><strong class="net">.NET</strong> &nbsp; 189.078 · 110.688 · 72.173 · 66.655 · 79.724 · 180.115 ms &nbsp; <b>Median 95.206 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 193.895 · 125.100 · 72.273 · 69.300 · 76.389 · 116.207 ms &nbsp; <b>Median 96.298 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read · 100k keys · 1 thread ordered1 layout &amp; contention queries/s"><td><button type="button" aria-expanded="false" aria-controls="layout-ordered1">Point read · 100K keys · 1 thread<sup class="mark">†</sup></button><small>100,000 · queries/s</small></td>
+<td class="metric net">1,082,989<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">769,174<div class="track" aria-hidden="true"><i style="width:71.023%"></i></div></td>
+<td class="ratio"><span class="net">0.71×</span></td></tr><tr class="detail" hidden id="layout-ordered1"><td colspan="4"><p>First read pass after reopening, successful random lookups. Includes thread startup and completion.</p>
+<p><strong class="net">.NET</strong> &nbsp; 196.041 · 93.158 · 80.156 · 74.826 · 91.516 · 157.614 ms &nbsp; <b>Median 92.337 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 260.963 · 176.097 · 101.985 · 106.462 · 105.415 · 153.558 ms &nbsp; <b>Median 130.010 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read · 100k keys · 4 threads ordered4 layout &amp; contention queries/s"><td><button type="button" aria-expanded="false" aria-controls="layout-ordered4">Point read · 100K keys · 4 threads<sup class="mark">†</sup></button><small>100,000 · queries/s</small></td>
+<td class="metric net">1,934,010<div class="track" aria-hidden="true"><i style="width:87.458%"></i></div></td>
+<td class="metric rust">2,211,367<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.14×</span></td></tr><tr class="detail" hidden id="layout-ordered4"><td colspan="4"><p>First read pass after reopening, successful random lookups. Includes thread startup and completion.</p>
+<p><strong class="net">.NET</strong> &nbsp; 69.252 · 53.073 · 50.339 · 47.554 · 40.492 · 58.316 ms &nbsp; <b>Median 51.706 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 103.965 · 62.126 · 35.376 · 38.830 · 45.092 · 45.350 ms &nbsp; <b>Median 45.221 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read · 1m keys · 1 thread large1 layout &amp; contention queries/s"><td><button type="button" aria-expanded="false" aria-controls="layout-large1">Point read · 1M keys · 1 thread<sup class="mark">†</sup></button><small>100,000 · queries/s</small></td>
+<td class="metric net">355,944<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="metric rust">327,084<div class="track" aria-hidden="true"><i style="width:91.892%"></i></div></td>
+<td class="ratio"><span class="net">0.92×</span></td></tr><tr class="detail" hidden id="layout-large1"><td colspan="4"><p>First read pass after reopening, successful random lookups. Includes thread startup and completion.</p>
+<p><strong class="net">.NET</strong> &nbsp; 562.217 · 254.611 · 251.793 · 286.431 · 275.455 · 449.551 ms &nbsp; <b>Median 280.943 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 513.272 · 378.465 · 240.454 · 259.790 · 255.297 · 351.674 ms &nbsp; <b>Median 305.732 ms</b></p>
+</td></tr>
+<tr class="case" data-key="point read · 1m keys · 4 threads large4 layout &amp; contention queries/s"><td><button type="button" aria-expanded="false" aria-controls="layout-large4">Point read · 1M keys · 4 threads<sup class="mark">†</sup></button><small>100,000 · queries/s</small></td>
+<td class="metric net">677,908<div class="track" aria-hidden="true"><i style="width:88.881%"></i></div></td>
+<td class="metric rust">762,710<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></td>
+<td class="ratio"><span class="rust">1.13×</span></td></tr><tr class="detail" hidden id="layout-large4"><td colspan="4"><p>First read pass after reopening, successful random lookups. Includes thread startup and completion.</p>
+<p><strong class="net">.NET</strong> &nbsp; 222.047 · 156.069 · 124.002 · 138.957 · 133.904 · 212.387 ms &nbsp; <b>Median 147.513 ms</b></p>
+<p><strong class="rust">Rust</strong> &nbsp; 198.794 · 151.003 · 99.672 · 90.067 · 111.220 · 153.658 ms &nbsp; <b>Median 131.111 ms</b></p>
+</td></tr>
+</tbody></table></div></div>
+</section>
+<section id="memory"><div class="line"><h2>Process memory</h2></div><p class="hint">Medians of process peaks in MiB, including setup and warmup. Working set includes resident mapped pages. Private commit measures private committed memory. The two peaks can occur at different times. The Rust layout run also includes two extra cache settings.</p><div class="panel table"><table aria-label="Process memory"><thead><tr><th>Suite</th><th>.NET working set</th><th>Rust working set</th><th>.NET private commit</th><th>Rust private commit</th></tr></thead><tbody>
+<tr><td>Million-row suite</td><td>375.22</td><td>333.36</td><td>133.10</td><td>185.95</td></tr>
+<tr><td>Disk · rows</td><td>119.87</td><td>110.76</td><td>47.12</td><td>57.80</td></tr>
+<tr><td>Disk · search</td><td>73.12</td><td>29.65</td><td>45.33</td><td>21.78</td></tr>
+<tr><td>Memory · rows</td><td>251.13</td><td>120.47</td><td>231.70</td><td>118.17</td></tr>
+<tr><td>Memory · search</td><td>71.81</td><td>30.17</td><td>47.16</td><td>25.34</td></tr>
+<tr><td>Layout &amp; contention</td><td>281.16</td><td>458.25</td><td>45.69</td><td>263.00</td></tr>
+</tbody></table></div></section>
+<section id="storage"><div class="line"><h2>Database size</h2></div><p class="hint">Median sum of file lengths in the database directory after each operation, in MiB. This includes journals and metadata. Temporary peaks, filesystem allocation and cumulative writes are separate quantities. Updates and deletes start from copies of the same ordered fixture.</p><div class="panel table"><table aria-label="Database size"><thead><tr><th>Operation</th><th>.NET MiB</th><th>Rust MiB</th></tr></thead><tbody>
+<tr><td>Sequential insert</td><td>265.17</td><td>265.17</td></tr>
+<tr><td>Batched insert</td><td>265.49</td><td>265.49</td></tr>
+<tr><td>Random insert</td><td>265.18</td><td>265.17</td></tr>
+<tr><td>Random update</td><td>332.20</td><td>332.17</td></tr>
+<tr><td>Random remove</td><td>271.91</td><td>271.94</td></tr>
+<tr><td>Insert · 20 writers</td><td>54.07</td><td>54.07</td></tr>
+<tr><td>Batches · no overwrite</td><td>266.99</td><td>266.99</td></tr>
+<tr><td>Random insert · RKS</td><td>277.77</td><td>265.17</td></tr>
+<tr><td>Update · RKS</td><td>338.91</td><td>332.17</td></tr>
+<tr><td>Update · RKS, no overwrite</td><td>349.97</td><td>336.51</td></tr>
+<tr><td>Remove · sorted</td><td>271.91</td><td>271.94</td></tr>
+</tbody></table></div></section>
+<section id="cache"><div class="line"><h2>Rust cache controls</h2></div><p class="hint">Additional Rust-only runs on the million-key table. Four readers perform 100,000 lookups in total. The second pass reuses the same engine. Page bytes describe cache occupancy, not total process memory. These controls are excluded from the 66 comparisons.</p><div class="panel table"><table aria-label="Rust cache controls"><thead><tr><th>Page cache setting</th><th>Pass</th><th>Queries/s</th><th>Pages in use, MiB</th></tr></thead><tbody>
+<tr><td>32 MiB</td><td>1</td><td>773,973</td><td>6.73</td></tr>
+<tr><td>32 MiB</td><td>2</td><td>1,452,583</td><td>6.73</td></tr>
+<tr><td>320 MiB</td><td>1</td><td>560,226</td><td>217.38</td></tr>
+<tr><td>320 MiB</td><td>2</td><td>3,076,516</td><td>217.38</td></tr>
+</tbody></table></div></section>
+<section id="controls"><div class="line"><h2>Release control · .NET only</h2></div><p class="hint">Separate paired tests against the NuGet release, excluded from the 66 comparisons. The point rows show the repeat after high variability in the first series. Both series are in the controls CSV. Timing includes checking full values or result IDs where requested. Higher throughput is better.</p><div class="panel table"><table aria-label="Release control · .NET only"><thead><tr><th>Workload</th><th>Unit</th><th>1.148</th><th>1.149</th><th>1.149 / 1.148</th></tr></thead><tbody>
+<tr><td>Scan after ordered insert</td><td>rows/s</td><td>2,352,147</td><td>2,685,613</td><td>1.14×</td></tr>
+<tr><td>Scan after random insert</td><td>rows/s</td><td>188,735</td><td>1,435,356</td><td>7.61×</td></tr>
+<tr><td>Reverse scan after random insert</td><td>rows/s</td><td>184,495</td><td>1,394,828</td><td>7.56×</td></tr>
+<tr><td>Nested scan after random insert</td><td>rows/s</td><td>402,831</td><td>2,297,910</td><td>5.70×</td></tr>
+<tr><td>Select then Value · 4 threads</td><td>queries/s</td><td>1,958,779</td><td>3,315,523</td><td>1.69×</td></tr>
+<tr><td>Eager Select · 4 threads</td><td>queries/s</td><td>1,976,468</td><td>4,452,310</td><td>2.25×</td></tr>
+<tr><td>Exists · 4 threads</td><td>queries/s</td><td>3,762,631</td><td>6,692,029</td><td>1.78×</td></tr>
+<tr><td>WABI · exact, one block</td><td>queries/s</td><td>1,275</td><td>14,516</td><td>11.39×</td></tr>
+<tr><td>WABI · substring, one block</td><td>queries/s</td><td>1,238</td><td>12,267</td><td>9.91×</td></tr>
+<tr><td>WABI · new transaction per query</td><td>queries/s</td><td>1,231</td><td>1,656</td><td>1.34×</td></tr>
+</tbody></table></div></section>
+<section id="budget"><div class="line"><h2>Mapping budget · .NET only</h2></div><p class="hint">The mapping budget is shared across engines in the same loaded assembly. It limits mapped bytes. The process also uses memory outside these views. This test scans one million shuffled keys in a 265.17 MiB table. The default has two observations, each explicit cap has one. Smaller times are better.</p><div class="panel table"><table aria-label="Mapping budget · .NET only"><thead><tr><th>Shared budget</th><th>First scan, s</th><th>Working set, MiB</th><th>Private, MiB</th></tr></thead><tbody>
+<tr><td>Default</td><td>0.754</td><td>303.35</td><td>17.23</td></tr>
+<tr><td>256 MiB</td><td>0.864</td><td>294.16</td><td>17.23</td></tr>
+<tr><td>128 MiB</td><td>3.342</td><td>166.67</td><td>17.48</td></tr>
+<tr><td>0 MiB</td><td>5.830</td><td>38.10</td><td>16.73</td></tr>
+</tbody></table></div></section>
+<section id="method"><h2>Method and provenance</h2><div class="panel box">
+<h3>Conditions</h3><p>Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz · 12 logical CPUs · Windows 10.0.26100 x64 · local volume D: · .NET 8.0.34 · rustc 1.101.0 (4fe83d837 2026-12-22). Both builds use release optimizations. .NET tiered compilation was disabled. The candidate is unsigned. No package was published as part of this test.</p>
+<h3>Protocol</h3><p>Each engine ran in a separate process, one at a time. Six pairs per suite alternated the starting engine. A smaller fixture warmed each process. The OS file cache was not cleared. Full scans and random lookups measure different access patterns. Results on this machine do not establish cold-device performance or statistical significance.</p>
+<h3>Validation</h3><p>Each workload checked counts and its specified checksum or postcondition. HNSW compared every ordered result ID and computed recall@10 against exhaustive search. The source fixture and candidate assembly hashes were verified. A lead requires more than 5% higher throughput than the other engine. Cases inside that band still show their measured ratio.</p>
+<h3>Memory policy</h3><p>This comparison used the earlier .NET candidate with an automatic shared budget of one eighth of the memory reported by the runtime. In the revised candidate the shared limit is opt-in. It limits the total length of mapped views in one loaded DBreeze assembly. It does not cap total working set. Mapping the entire input can increase residency even with little change in private memory. Other limits can change the ranking.</p>
+<h3>Build identity</h3><p>DBreeze 1.149.2026.1226 targets net8.0. DBreezeRust 0.117.0 was built with cargo build --release --locked --offline and optimized standalone drivers. The original input generators and workload bodies come from the DBreezeRust Windows benchmark suite. The runner pins this candidate separately from the Rust acceptance reference.</p>
+<hr>
+<p>.NET candidate <code>682C31307CC9E93AE42A37320EBC1D85575EF949F2886658B82570334A0342FC</code></p>
+<p>Rust source revision <code>d7520a24b8ea0a2530debba31898a6b45051b937</code></p>
+<p>Rust library SHA-256 <code>9FB0A1195912C2D07208B149942208234CA6518593C1D891D89B4D5D7A1EC174</code></p>
+<p>API input SHA-256 <code>52C1D1A404171B46D4ACB002897A07127086F5DE1AE9A696FFE43A5186429684</code></p>
+<p>Million-row input SHA-256 <code>DEFBC8E3CA9FCC241EBD6E93C91D054560F15634889AE8046A55C316FFED450D</code></p>
+</div></section>
+<div class="line"><button class="selected" id="download" type="button">Save 816 observations as CSV</button><span class="hint">792 paired observations and 24 Rust cache controls</span></div><script type="text/plain" id="observations">suite,case,operation,engine,run,unit,operations,elapsed_ns,rate,checksum,returned_or_affected,db_bytes,cache_page_bytes
+disk,seq,Sequential insert,net,1,rows/s,100000,118085200,846846.175473,0,,,
+disk,random,Random insert,net,1,rows/s,100000,144805200,690582.934867,0,,,
+disk,point,Point read,net,1,queries/s,100000,74098200,1349560.448162,3289558560,,,
+disk,mixed,Point read · 90% hits,net,1,queries/s,100000,62053700,1611507.452416,2961236082,,,
+disk,forward,SelectForward,net,1,rows/s,100000,74341300,1345147.313808,3289558560,,,
+disk,backward,SelectBackward,net,1,rows/s,100000,73001100,1369842.372238,3289558560,,,
+disk,range32,Range · 32 rows,net,1,queries/s,3125,151240400,20662.468494,3289558560,,,
+disk,range1000,"Range · 1,000 rows",net,1,queries/s,100,79260900,1261.656126,3289558560,,,
+disk,prefix,Prefix · 256 rows,net,1,queries/s,390,90263200,4320.697693,3284336640,,,
+disk,read4,Point read · 4 threads,net,1,queries/s,100000,36930800,2707766.958744,3289558560,,,
+disk,write4,Insert · 4 writers,net,1,rows/s,100000,144244000,693269.737389,0,,,
+disk,update,Random update,net,1,rows/s,25000,369367600,67683.251049,0,,,
+disk,delete,Random remove,net,1,rows/s,10000,36544100,273641.983248,0,,,
+disk,nested_insert,Nested · insert,net,1,rows/s,25000,50203200,497976.224623,0,,,
+disk,nested_select,Nested · point read,net,1,queries/s,25000,18144000,1377865.961199,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,net,1,rows/s,25000,13830300,1807625.286509,35930553963916,,,
+disk,seq,Sequential insert,rust,1,rows/s,100000,80581800,1240975.009245,0,,,
+disk,random,Random insert,rust,1,rows/s,100000,98304300,1017249.499768,0,,,
+disk,point,Point read,rust,1,queries/s,100000,63135100,1583904.991043,3289558560,,,
+disk,mixed,Point read · 90% hits,rust,1,queries/s,100000,59199700,1689197.749313,2961236082,,,
+disk,forward,SelectForward,rust,1,rows/s,100000,43924900,2276613.037252,3289558560,,,
+disk,backward,SelectBackward,rust,1,rows/s,100000,53023700,1885949.113321,3289558560,,,
+disk,range32,Range · 32 rows,rust,1,queries/s,3125,95662300,32666.996298,3289558560,,,
+disk,range1000,"Range · 1,000 rows",rust,1,queries/s,100,51311400,1948.884653,3289558560,,,
+disk,prefix,Prefix · 256 rows,rust,1,queries/s,390,58243800,6695.991676,3284336640,,,
+disk,read4,Point read · 4 threads,rust,1,queries/s,100000,28073100,3562128.870698,3289558560,,,
+disk,write4,Insert · 4 writers,rust,1,rows/s,100000,161358100,619739.573037,0,,,
+disk,update,Random update,rust,1,rows/s,25000,248438800,100628.404259,0,,,
+disk,delete,Random remove,rust,1,rows/s,10000,22020900,454114.046202,0,,,
+disk,nested_insert,Nested · insert,rust,1,rows/s,25000,46789500,534307.910963,0,,,
+disk,nested_select,Nested · point read,rust,1,queries/s,25000,9085800,2751546.369059,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,rust,1,rows/s,25000,5126300,4876811.735560,35930553963916,,,
+disk,seq,Sequential insert,rust,2,rows/s,100000,77642000,1287962.700600,0,,,
+disk,random,Random insert,rust,2,rows/s,100000,87019200,1149171.677055,0,,,
+disk,point,Point read,rust,2,queries/s,100000,48167700,2076080.028733,3289558560,,,
+disk,mixed,Point read · 90% hits,rust,2,queries/s,100000,49095600,2036842.405429,2961236082,,,
+disk,forward,SelectForward,rust,2,rows/s,100000,39624900,2523665.674866,3289558560,,,
+disk,backward,SelectBackward,rust,2,rows/s,100000,37061900,2698188.705922,3289558560,,,
+disk,range32,Range · 32 rows,rust,2,queries/s,3125,63726800,49037.453630,3289558560,,,
+disk,range1000,"Range · 1,000 rows",rust,2,queries/s,100,38820700,2575.945308,3289558560,,,
+disk,prefix,Prefix · 256 rows,rust,2,queries/s,390,46125200,8455.247891,3284336640,,,
+disk,read4,Point read · 4 threads,rust,2,queries/s,100000,21689700,4610483.316966,3289558560,,,
+disk,write4,Insert · 4 writers,rust,2,rows/s,100000,149976200,666772.461231,0,,,
+disk,update,Random update,rust,2,rows/s,25000,256130500,97606.493565,0,,,
+disk,delete,Random remove,rust,2,rows/s,10000,22342300,447581.493400,0,,,
+disk,nested_insert,Nested · insert,rust,2,rows/s,25000,44575600,560844.946563,0,,,
+disk,nested_select,Nested · point read,rust,2,queries/s,25000,7990300,3128793.662316,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,rust,2,rows/s,25000,4234900,5903327.115162,35930553963916,,,
+disk,seq,Sequential insert,net,2,rows/s,100000,99728800,1002719.374945,0,,,
+disk,random,Random insert,net,2,rows/s,100000,140572700,711375.679631,0,,,
+disk,point,Point read,net,2,queries/s,100000,72328800,1382575.129133,3289558560,,,
+disk,mixed,Point read · 90% hits,net,2,queries/s,100000,49208100,2032185.758036,2961236082,,,
+disk,forward,SelectForward,net,2,rows/s,100000,56346700,1774726.825173,3289558560,,,
+disk,backward,SelectBackward,net,2,rows/s,100000,57011000,1754047.464524,3289558560,,,
+disk,range32,Range · 32 rows,net,2,queries/s,3125,100989900,30943.688428,3289558560,,,
+disk,range1000,"Range · 1,000 rows",net,2,queries/s,100,69347300,1442.017209,3289558560,,,
+disk,prefix,Prefix · 256 rows,net,2,queries/s,390,78135800,4991.310001,3284336640,,,
+disk,read4,Point read · 4 threads,net,2,queries/s,100000,33229700,3009356.088078,3289558560,,,
+disk,write4,Insert · 4 writers,net,2,rows/s,100000,151455900,660258.200572,0,,,
+disk,update,Random update,net,2,rows/s,25000,355237300,70375.492664,0,,,
+disk,delete,Random remove,net,2,rows/s,10000,36114800,276894.791055,0,,,
+disk,nested_insert,Nested · insert,net,2,rows/s,25000,47062800,531205.113168,0,,,
+disk,nested_select,Nested · point read,net,2,queries/s,25000,17154000,1457386.032412,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,net,2,rows/s,25000,14301300,1748092.830722,35930553963916,,,
+disk,seq,Sequential insert,net,3,rows/s,100000,116889400,855509.567163,0,,,
+disk,random,Random insert,net,3,rows/s,100000,150109900,666178.579827,0,,,
+disk,point,Point read,net,3,queries/s,100000,72286700,1383380.345209,3289558560,,,
+disk,mixed,Point read · 90% hits,net,3,queries/s,100000,60011900,1666336.176658,2961236082,,,
+disk,forward,SelectForward,net,3,rows/s,100000,73865100,1353819.327395,3289558560,,,
+disk,backward,SelectBackward,net,3,rows/s,100000,77658800,1287684.074438,3289558560,,,
+disk,range32,Range · 32 rows,net,3,queries/s,3125,150363700,20782.941628,3289558560,,,
+disk,range1000,"Range · 1,000 rows",net,3,queries/s,100,95044800,1052.135414,3289558560,,,
+disk,prefix,Prefix · 256 rows,net,3,queries/s,390,82432800,4731.126445,3284336640,,,
+disk,read4,Point read · 4 threads,net,3,queries/s,100000,31749600,3149645.979792,3289558560,,,
+disk,write4,Insert · 4 writers,net,3,rows/s,100000,144410500,692470.422857,0,,,
+disk,update,Random update,net,3,rows/s,25000,379041000,65955.925612,0,,,
+disk,delete,Random remove,net,3,rows/s,10000,33696200,296769.368653,0,,,
+disk,nested_insert,Nested · insert,net,3,rows/s,25000,46016500,543283.387481,0,,,
+disk,nested_select,Nested · point read,net,3,queries/s,25000,19938600,1253849.317404,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,net,3,rows/s,25000,17332900,1442343.750901,35930553963916,,,
+disk,seq,Sequential insert,rust,3,rows/s,100000,76030800,1315256.448702,0,,,
+disk,random,Random insert,rust,3,rows/s,100000,103990200,961629.076586,0,,,
+disk,point,Point read,rust,3,queries/s,100000,65723300,1521530.416154,3289558560,,,
+disk,mixed,Point read · 90% hits,rust,3,queries/s,100000,60819000,1644223.022411,2961236082,,,
+disk,forward,SelectForward,rust,3,rows/s,100000,54266800,1842747.315117,3289558560,,,
+disk,backward,SelectBackward,rust,3,rows/s,100000,53579300,1866392.431405,3289558560,,,
+disk,range32,Range · 32 rows,rust,3,queries/s,3125,122927300,25421.529636,3289558560,,,
+disk,range1000,"Range · 1,000 rows",rust,3,queries/s,100,60423400,1654.987968,3289558560,,,
+disk,prefix,Prefix · 256 rows,rust,3,queries/s,390,56160400,6944.394983,3284336640,,,
+disk,read4,Point read · 4 threads,rust,3,queries/s,100000,27030700,3699497.238325,3289558560,,,
+disk,write4,Insert · 4 writers,rust,3,rows/s,100000,152604300,655289.529849,0,,,
+disk,update,Random update,rust,3,rows/s,25000,260374000,96015.731217,0,,,
+disk,delete,Random remove,rust,3,rows/s,10000,22027400,453980.043037,0,,,
+disk,nested_insert,Nested · insert,rust,3,rows/s,25000,44235200,565160.776938,0,,,
+disk,nested_select,Nested · point read,rust,3,queries/s,25000,7951700,3143981.790057,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,rust,3,rows/s,25000,4159700,6010048.801596,35930553963916,,,
+disk,seq,Sequential insert,rust,4,rows/s,100000,71839100,1391999.621376,0,,,
+disk,random,Random insert,rust,4,rows/s,100000,87334900,1145017.627546,0,,,
+disk,point,Point read,rust,4,queries/s,100000,66271900,1508935.159547,3289558560,,,
+disk,mixed,Point read · 90% hits,rust,4,queries/s,100000,54885400,1821978.158126,2961236082,,,
+disk,forward,SelectForward,rust,4,rows/s,100000,39941400,2503667.873435,3289558560,,,
+disk,backward,SelectBackward,rust,4,rows/s,100000,38732700,2581797.809086,3289558560,,,
+disk,range32,Range · 32 rows,rust,4,queries/s,3125,66280200,47148.318804,3289558560,,,
+disk,range1000,"Range · 1,000 rows",rust,4,queries/s,100,39009200,2563.497842,3289558560,,,
+disk,prefix,Prefix · 256 rows,rust,4,queries/s,390,57278700,6808.813748,3284336640,,,
+disk,read4,Point read · 4 threads,rust,4,queries/s,100000,28943200,3455042.980735,3289558560,,,
+disk,write4,Insert · 4 writers,rust,4,rows/s,100000,159686400,626227.405715,0,,,
+disk,update,Random update,rust,4,rows/s,25000,303907200,82261.953649,0,,,
+disk,delete,Random remove,rust,4,rows/s,10000,24632700,405964.429397,0,,,
+disk,nested_insert,Nested · insert,rust,4,rows/s,25000,46504000,537588.164459,0,,,
+disk,nested_select,Nested · point read,rust,4,queries/s,25000,8988500,2781331.701619,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,rust,4,rows/s,25000,6443000,3880180.040354,35930553963916,,,
+disk,seq,Sequential insert,net,4,rows/s,100000,99471700,1005311.058321,0,,,
+disk,random,Random insert,net,4,rows/s,100000,134686700,742463.806746,0,,,
+disk,point,Point read,net,4,queries/s,100000,68306900,1463980.944824,3289558560,,,
+disk,mixed,Point read · 90% hits,net,4,queries/s,100000,59457300,1681879.264615,2961236082,,,
+disk,forward,SelectForward,net,4,rows/s,100000,69355100,1441855.033011,3289558560,,,
+disk,backward,SelectBackward,net,4,rows/s,100000,63279300,1580295.610097,3289558560,,,
+disk,range32,Range · 32 rows,net,4,queries/s,3125,109144600,28631.741744,3289558560,,,
+disk,range1000,"Range · 1,000 rows",net,4,queries/s,100,67719800,1476.672997,3289558560,,,
+disk,prefix,Prefix · 256 rows,net,4,queries/s,390,74769700,5216.016648,3284336640,,,
+disk,read4,Point read · 4 threads,net,4,queries/s,100000,30151300,3316606.580811,3289558560,,,
+disk,write4,Insert · 4 writers,net,4,rows/s,100000,143321600,697731.535233,0,,,
+disk,update,Random update,net,4,rows/s,25000,308198600,81116.526811,0,,,
+disk,delete,Random remove,net,4,rows/s,10000,31439100,318075.262969,0,,,
+disk,nested_insert,Nested · insert,net,4,rows/s,25000,45003800,555508.645937,0,,,
+disk,nested_select,Nested · point read,net,4,queries/s,25000,14937000,1673696.190667,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,net,4,rows/s,25000,10535400,2372952.142301,35930553963916,,,
+disk,seq,Sequential insert,net,5,rows/s,100000,89306800,1119735.563249,0,,,
+disk,random,Random insert,net,5,rows/s,100000,113999000,877200.677199,0,,,
+disk,point,Point read,net,5,queries/s,100000,60624300,1649503.581897,3289558560,,,
+disk,mixed,Point read · 90% hits,net,5,queries/s,100000,50856000,1966336.322165,2961236082,,,
+disk,forward,SelectForward,net,5,rows/s,100000,57724000,1732381.678331,3289558560,,,
+disk,backward,SelectBackward,net,5,rows/s,100000,59281400,1686869.743292,3289558560,,,
+disk,range32,Range · 32 rows,net,5,queries/s,3125,106064000,29463.342887,3289558560,,,
+disk,range1000,"Range · 1,000 rows",net,5,queries/s,100,58880100,1698.366681,3289558560,,,
+disk,prefix,Prefix · 256 rows,net,5,queries/s,390,62009600,6289.348746,3284336640,,,
+disk,read4,Point read · 4 threads,net,5,queries/s,100000,29363600,3405576.972851,3289558560,,,
+disk,write4,Insert · 4 writers,net,5,rows/s,100000,141046400,708986.546271,0,,,
+disk,update,Random update,net,5,rows/s,25000,323389200,77306.230387,0,,,
+disk,delete,Random remove,net,5,rows/s,10000,33879400,295164.613305,0,,,
+disk,nested_insert,Nested · insert,net,5,rows/s,25000,44410100,562935.008027,0,,,
+disk,nested_select,Nested · point read,net,5,queries/s,25000,21503600,1162596.030432,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,net,5,rows/s,25000,15879300,1574376.704263,35930553963916,,,
+disk,seq,Sequential insert,rust,5,rows/s,100000,72252100,1384042.816749,0,,,
+disk,random,Random insert,rust,5,rows/s,100000,92236100,1084174.200774,0,,,
+disk,point,Point read,rust,5,queries/s,100000,46407300,2154833.399056,3289558560,,,
+disk,mixed,Point read · 90% hits,rust,5,queries/s,100000,42359300,2360756.669728,2961236082,,,
+disk,forward,SelectForward,rust,5,rows/s,100000,36834300,2714860.876954,3289558560,,,
+disk,backward,SelectBackward,rust,5,rows/s,100000,35713700,2800045.920753,3289558560,,,
+disk,range32,Range · 32 rows,rust,5,queries/s,3125,61307500,50972.556376,3289558560,,,
+disk,range1000,"Range · 1,000 rows",rust,5,queries/s,100,37410400,2673.053482,3289558560,,,
+disk,prefix,Prefix · 256 rows,rust,5,queries/s,390,43971100,8869.461988,3284336640,,,
+disk,read4,Point read · 4 threads,rust,5,queries/s,100000,24525100,4077455.341670,3289558560,,,
+disk,write4,Insert · 4 writers,rust,5,rows/s,100000,150211900,665726.217430,0,,,
+disk,update,Random update,rust,5,rows/s,25000,246990600,101218.426936,0,,,
+disk,delete,Random remove,rust,5,rows/s,10000,21989100,454770.772792,0,,,
+disk,nested_insert,Nested · insert,rust,5,rows/s,25000,44534700,561360.018143,0,,,
+disk,nested_select,Nested · point read,rust,5,queries/s,25000,7725900,3235868.960251,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,rust,5,rows/s,25000,4285700,5833352.777843,35930553963916,,,
+disk,seq,Sequential insert,rust,6,rows/s,100000,71851100,1391767.140656,0,,,
+disk,random,Random insert,rust,6,rows/s,100000,87089200,1148248.003197,0,,,
+disk,point,Point read,rust,6,queries/s,100000,49112800,2036129.074294,3289558560,,,
+disk,mixed,Point read · 90% hits,rust,6,queries/s,100000,46787200,2137336.707476,2961236082,,,
+disk,forward,SelectForward,rust,6,rows/s,100000,38038400,2628922.352149,3289558560,,,
+disk,backward,SelectBackward,rust,6,rows/s,100000,36746200,2721369.828717,3289558560,,,
+disk,range32,Range · 32 rows,rust,6,queries/s,3125,62461200,50031.059282,3289558560,,,
+disk,range1000,"Range · 1,000 rows",rust,6,queries/s,100,38044000,2628.535380,3289558560,,,
+disk,prefix,Prefix · 256 rows,rust,6,queries/s,390,43848600,8894.240637,3284336640,,,
+disk,read4,Point read · 4 threads,rust,6,queries/s,100000,20971400,4768398.867028,3289558560,,,
+disk,write4,Insert · 4 writers,rust,6,rows/s,100000,153966800,649490.669417,0,,,
+disk,update,Random update,rust,6,rows/s,25000,249359600,100256.817865,0,,,
+disk,delete,Random remove,rust,6,rows/s,10000,22473100,444976.438498,0,,,
+disk,nested_insert,Nested · insert,rust,6,rows/s,25000,44265900,564768.817532,0,,,
+disk,nested_select,Nested · point read,rust,6,queries/s,25000,7820300,3196808.306587,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,rust,6,rows/s,25000,4305100,5807066.037955,35930553963916,,,
+disk,seq,Sequential insert,net,6,rows/s,100000,85234800,1173229.713685,0,,,
+disk,random,Random insert,net,6,rows/s,100000,115039300,869268.154448,0,,,
+disk,point,Point read,net,6,queries/s,100000,54285100,1842126.108269,3289558560,,,
+disk,mixed,Point read · 90% hits,net,6,queries/s,100000,46644500,2143875.483712,2961236082,,,
+disk,forward,SelectForward,net,6,rows/s,100000,54856100,1822951.321731,3289558560,,,
+disk,backward,SelectBackward,net,6,rows/s,100000,56879500,1758102.655614,3289558560,,,
+disk,range32,Range · 32 rows,net,6,queries/s,3125,102403400,30516.564880,3289558560,,,
+disk,range1000,"Range · 1,000 rows",net,6,queries/s,100,58007300,1723.920955,3289558560,,,
+disk,prefix,Prefix · 256 rows,net,6,queries/s,390,61644800,6326.567691,3284336640,,,
+disk,read4,Point read · 4 threads,net,6,queries/s,100000,29502900,3389497.303655,3289558560,,,
+disk,write4,Insert · 4 writers,net,6,rows/s,100000,150076100,666328.615949,0,,,
+disk,update,Random update,net,6,rows/s,25000,305050400,81953.670607,0,,,
+disk,delete,Random remove,net,6,rows/s,10000,29954100,333844.114829,0,,,
+disk,nested_insert,Nested · insert,net,6,rows/s,25000,44464000,562252.608852,0,,,
+disk,nested_select,Nested · point read,net,6,queries/s,25000,14735200,1696617.623107,35930553963916,,,
+disk,nested_scan,Nested · SelectForward,net,6,rows/s,25000,11032200,2266093.798154,35930553963916,,,
+memory,seq,Sequential insert,net,1,rows/s,100000,38522300,2595898.998762,0,,,
+memory,random,Random insert,net,1,rows/s,100000,60848600,1643423.184757,0,,,
+memory,point,Point read,net,1,queries/s,100000,37489900,2667385.082382,3289558560,,,
+memory,mixed,Point read · 90% hits,net,1,queries/s,100000,32462400,3080486.963379,2961236082,,,
+memory,forward,SelectForward,net,1,rows/s,100000,33748000,2963138.556359,3289558560,,,
+memory,backward,SelectBackward,net,1,rows/s,100000,34835000,2870676.044208,3289558560,,,
+memory,range32,Range · 32 rows,net,1,queries/s,3125,79316800,39398.967180,3289558560,,,
+memory,range1000,"Range · 1,000 rows",net,1,queries/s,100,37594600,2659.956483,3289558560,,,
+memory,prefix,Prefix · 256 rows,net,1,queries/s,390,39579500,9853.585821,3284336640,,,
+memory,read4,Point read · 4 threads,net,1,queries/s,100000,36620100,2730740.768048,3289558560,,,
+memory,write4,Insert · 4 writers,net,1,rows/s,100000,27761200,3602149.762979,0,,,
+memory,update,Random update,net,1,rows/s,25000,62122600,402430.033514,0,,,
+memory,delete,Random remove,net,1,rows/s,10000,7698900,1298886.853966,0,,,
+memory,nested_insert,Nested · insert,net,1,rows/s,25000,9874100,2531876.322905,0,,,
+memory,nested_select,Nested · point read,net,1,queries/s,25000,8757800,2854598.186759,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,net,1,rows/s,25000,5675800,4404665.421615,35930553963916,,,
+memory,seq,Sequential insert,rust,1,rows/s,100000,28321400,3530898.896241,0,,,
+memory,random,Random insert,rust,1,rows/s,100000,54235500,1843810.788137,0,,,
+memory,point,Point read,rust,1,queries/s,100000,41056400,2435673.853528,3289558560,,,
+memory,mixed,Point read · 90% hits,rust,1,queries/s,100000,38332500,2608752.364182,2961236082,,,
+memory,forward,SelectForward,rust,1,rows/s,100000,27605600,3622453.415249,3289558560,,,
+memory,backward,SelectBackward,rust,1,rows/s,100000,27433200,3645218.202762,3289558560,,,
+memory,range32,Range · 32 rows,rust,1,queries/s,3125,29961300,104301.215234,3289558560,,,
+memory,range1000,"Range · 1,000 rows",rust,1,queries/s,100,27845900,3591.192958,3289558560,,,
+memory,prefix,Prefix · 256 rows,rust,1,queries/s,390,33938400,11491.407963,3284336640,,,
+memory,read4,Point read · 4 threads,rust,1,queries/s,100000,23764300,4207992.661261,3289558560,,,
+memory,write4,Insert · 4 writers,rust,1,rows/s,100000,13629900,7336810.981739,0,,,
+memory,update,Random update,rust,1,rows/s,25000,12620500,1980904.084624,0,,,
+memory,delete,Random remove,rust,1,rows/s,10000,5937200,1684295.627569,0,,,
+memory,nested_insert,Nested · insert,rust,1,rows/s,25000,10125600,2468989.491981,0,,,
+memory,nested_select,Nested · point read,rust,1,queries/s,25000,5203100,4804827.891065,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,rust,1,rows/s,25000,3172700,7879723.894475,35930553963916,,,
+memory,seq,Sequential insert,rust,2,rows/s,100000,27619400,3620643.460756,0,,,
+memory,random,Random insert,rust,2,rows/s,100000,55469900,1802779.525472,0,,,
+memory,point,Point read,rust,2,queries/s,100000,40876200,2446411.359177,3289558560,,,
+memory,mixed,Point read · 90% hits,rust,2,queries/s,100000,38762600,2579806.308142,2961236082,,,
+memory,forward,SelectForward,rust,2,rows/s,100000,27471400,3640149.391731,3289558560,,,
+memory,backward,SelectBackward,rust,2,rows/s,100000,27812400,3595518.545685,3289558560,,,
+memory,range32,Range · 32 rows,rust,2,queries/s,3125,30400100,102795.714488,3289558560,,,
+memory,range1000,"Range · 1,000 rows",rust,2,queries/s,100,28288000,3535.067873,3289558560,,,
+memory,prefix,Prefix · 256 rows,rust,2,queries/s,390,33283600,11717.482484,3284336640,,,
+memory,read4,Point read · 4 threads,rust,2,queries/s,100000,24819700,4029057.563145,3289558560,,,
+memory,write4,Insert · 4 writers,rust,2,rows/s,100000,15276400,6546044.879684,0,,,
+memory,update,Random update,rust,2,rows/s,25000,12848800,1945706.992093,0,,,
+memory,delete,Random remove,rust,2,rows/s,10000,6678700,1497297.378232,0,,,
+memory,nested_insert,Nested · insert,rust,2,rows/s,25000,10288100,2429991.932427,0,,,
+memory,nested_select,Nested · point read,rust,2,queries/s,25000,5399700,4629886.845565,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,rust,2,rows/s,25000,3182800,7854719.115244,35930553963916,,,
+memory,seq,Sequential insert,net,2,rows/s,100000,38785700,2578269.826250,0,,,
+memory,random,Random insert,net,2,rows/s,100000,62410700,1602289.351025,0,,,
+memory,point,Point read,net,2,queries/s,100000,36917400,2708749.803616,3289558560,,,
+memory,mixed,Point read · 90% hits,net,2,queries/s,100000,31363900,3188378.996235,2961236082,,,
+memory,forward,SelectForward,net,2,rows/s,100000,33937100,2946627.731892,3289558560,,,
+memory,backward,SelectBackward,net,2,rows/s,100000,34929100,2862942.360381,3289558560,,,
+memory,range32,Range · 32 rows,net,2,queries/s,3125,63863600,48932.412204,3289558560,,,
+memory,range1000,"Range · 1,000 rows",net,2,queries/s,100,51934300,1925.509731,3289558560,,,
+memory,prefix,Prefix · 256 rows,net,2,queries/s,390,46508400,8385.581959,3284336640,,,
+memory,read4,Point read · 4 threads,net,2,queries/s,100000,38110300,2623962.550806,3289558560,,,
+memory,write4,Insert · 4 writers,net,2,rows/s,100000,30938600,3232208.309361,0,,,
+memory,update,Random update,net,2,rows/s,25000,65377800,382392.800002,0,,,
+memory,delete,Random remove,net,2,rows/s,10000,8296500,1205327.547761,0,,,
+memory,nested_insert,Nested · insert,net,2,rows/s,25000,10396300,2404701.672710,0,,,
+memory,nested_select,Nested · point read,net,2,queries/s,25000,9235100,2707063.269483,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,net,2,rows/s,25000,5910800,4229545.915950,35930553963916,,,
+memory,seq,Sequential insert,net,3,rows/s,100000,38969700,2566096.223476,0,,,
+memory,random,Random insert,net,3,rows/s,100000,61780800,1618625.851397,0,,,
+memory,point,Point read,net,3,queries/s,100000,36508300,2739103.162842,3289558560,,,
+memory,mixed,Point read · 90% hits,net,3,queries/s,100000,30423600,3286921.994767,2961236082,,,
+memory,forward,SelectForward,net,3,rows/s,100000,33655700,2971264.897179,3289558560,,,
+memory,backward,SelectBackward,net,3,rows/s,100000,34338000,2912225.522744,3289558560,,,
+memory,range32,Range · 32 rows,net,3,queries/s,3125,62310600,50151.980562,3289558560,,,
+memory,range1000,"Range · 1,000 rows",net,3,queries/s,100,36241800,2759.244850,3289558560,,,
+memory,prefix,Prefix · 256 rows,net,3,queries/s,390,39649800,9836.115188,3284336640,,,
+memory,read4,Point read · 4 threads,net,3,queries/s,100000,35987000,2778781.226554,3289558560,,,
+memory,write4,Insert · 4 writers,net,3,rows/s,100000,29880200,3346697.813268,0,,,
+memory,update,Random update,net,3,rows/s,25000,64838800,385571.602189,0,,,
+memory,delete,Random remove,net,3,rows/s,10000,7586200,1318183.016530,0,,,
+memory,nested_insert,Nested · insert,net,3,rows/s,25000,9651200,2590351.458886,0,,,
+memory,nested_select,Nested · point read,net,3,queries/s,25000,8867100,2819411.081413,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,net,3,rows/s,25000,5589400,4472751.994847,35930553963916,,,
+memory,seq,Sequential insert,rust,3,rows/s,100000,27658200,3615564.281117,0,,,
+memory,random,Random insert,rust,3,rows/s,100000,53681200,1862849.563721,0,,,
+memory,point,Point read,rust,3,queries/s,100000,40167000,2489605.895387,3289558560,,,
+memory,mixed,Point read · 90% hits,rust,3,queries/s,100000,38984700,2565108.876046,2961236082,,,
+memory,forward,SelectForward,rust,3,rows/s,100000,26989700,3705117.137278,3289558560,,,
+memory,backward,SelectBackward,rust,3,rows/s,100000,26540200,3767869.119298,3289558560,,,
+memory,range32,Range · 32 rows,rust,3,queries/s,3125,30364900,102914.878692,3289558560,,,
+memory,range1000,"Range · 1,000 rows",rust,3,queries/s,100,29125000,3433.476395,3289558560,,,
+memory,prefix,Prefix · 256 rows,rust,3,queries/s,390,34339600,11357.150345,3284336640,,,
+memory,read4,Point read · 4 threads,rust,3,queries/s,100000,24658600,4055380.273008,3289558560,,,
+memory,write4,Insert · 4 writers,rust,3,rows/s,100000,14362600,6962527.676048,0,,,
+memory,update,Random update,rust,3,rows/s,25000,12599800,1984158.478706,0,,,
+memory,delete,Random remove,rust,3,rows/s,10000,5853700,1708321.232725,0,,,
+memory,nested_insert,Nested · insert,rust,3,rows/s,25000,10166200,2459129.271508,0,,,
+memory,nested_select,Nested · point read,rust,3,queries/s,25000,5148300,4855971.874211,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,rust,3,rows/s,25000,3162400,7905388.312674,35930553963916,,,
+memory,seq,Sequential insert,rust,4,rows/s,100000,27961100,3576397.208980,0,,,
+memory,random,Random insert,rust,4,rows/s,100000,54116900,1847851.595343,0,,,
+memory,point,Point read,rust,4,queries/s,100000,40195400,2487846.868050,3289558560,,,
+memory,mixed,Point read · 90% hits,rust,4,queries/s,100000,39391200,2538638.071447,2961236082,,,
+memory,forward,SelectForward,rust,4,rows/s,100000,27254700,3669091.936437,3289558560,,,
+memory,backward,SelectBackward,rust,4,rows/s,100000,26561600,3764833.443768,3289558560,,,
+memory,range32,Range · 32 rows,rust,4,queries/s,3125,29989900,104201.747922,3289558560,,,
+memory,range1000,"Range · 1,000 rows",rust,4,queries/s,100,28203200,3545.696942,3289558560,,,
+memory,prefix,Prefix · 256 rows,rust,4,queries/s,390,33927400,11495.133727,3284336640,,,
+memory,read4,Point read · 4 threads,rust,4,queries/s,100000,25062500,3990024.937656,3289558560,,,
+memory,write4,Insert · 4 writers,rust,4,rows/s,100000,14870300,6724813.890776,0,,,
+memory,update,Random update,rust,4,rows/s,25000,12844500,1946358.363502,0,,,
+memory,delete,Random remove,rust,4,rows/s,10000,6218600,1608078.988840,0,,,
+memory,nested_insert,Nested · insert,rust,4,rows/s,25000,10298000,2427655.855506,0,,,
+memory,nested_select,Nested · point read,rust,4,queries/s,25000,5196500,4810930.433946,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,rust,4,rows/s,25000,3178300,7865840.229053,35930553963916,,,
+memory,seq,Sequential insert,net,4,rows/s,100000,38996300,2564345.848196,0,,,
+memory,random,Random insert,net,4,rows/s,100000,64485700,1550731.402466,0,,,
+memory,point,Point read,net,4,queries/s,100000,38332900,2608725.142110,3289558560,,,
+memory,mixed,Point read · 90% hits,net,4,queries/s,100000,30629000,3264879.689183,2961236082,,,
+memory,forward,SelectForward,net,4,rows/s,100000,33749700,2962989.300646,3289558560,,,
+memory,backward,SelectBackward,net,4,rows/s,100000,34885200,2866545.125153,3289558560,,,
+memory,range32,Range · 32 rows,net,4,queries/s,3125,62043600,50367.805866,3289558560,,,
+memory,range1000,"Range · 1,000 rows",net,4,queries/s,100,36464700,2742.378245,3289558560,,,
+memory,prefix,Prefix · 256 rows,net,4,queries/s,390,39323000,9917.859777,3284336640,,,
+memory,read4,Point read · 4 threads,net,4,queries/s,100000,36804300,2717073.820179,3289558560,,,
+memory,write4,Insert · 4 writers,net,4,rows/s,100000,27813900,3595324.639838,0,,,
+memory,update,Random update,net,4,rows/s,25000,64834000,385600.148070,0,,,
+memory,delete,Random remove,net,4,rows/s,10000,7973800,1254107.201084,0,,,
+memory,nested_insert,Nested · insert,net,4,rows/s,25000,9682700,2581924.463218,0,,,
+memory,nested_select,Nested · point read,net,4,queries/s,25000,8976200,2785142.933535,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,net,4,rows/s,25000,6115900,4087705.815988,35930553963916,,,
+memory,seq,Sequential insert,net,5,rows/s,100000,38834900,2575003.411880,0,,,
+memory,random,Random insert,net,5,rows/s,100000,62122300,1609727.907692,0,,,
+memory,point,Point read,net,5,queries/s,100000,39124600,2555936.674113,3289558560,,,
+memory,mixed,Point read · 90% hits,net,5,queries/s,100000,33134600,3017993.275911,2961236082,,,
+memory,forward,SelectForward,net,5,rows/s,100000,34661200,2885070.338015,3289558560,,,
+memory,backward,SelectBackward,net,5,rows/s,100000,34968700,2859700.246220,3289558560,,,
+memory,range32,Range · 32 rows,net,5,queries/s,3125,61629900,50705.907360,3289558560,,,
+memory,range1000,"Range · 1,000 rows",net,5,queries/s,100,37089900,2696.151783,3289558560,,,
+memory,prefix,Prefix · 256 rows,net,5,queries/s,390,40258700,9687.347083,3284336640,,,
+memory,read4,Point read · 4 threads,net,5,queries/s,100000,36452300,2743311.121658,3289558560,,,
+memory,write4,Insert · 4 writers,net,5,rows/s,100000,27991600,3572500.321525,0,,,
+memory,update,Random update,net,5,rows/s,25000,62863300,397688.317349,0,,,
+memory,delete,Random remove,net,5,rows/s,10000,7832800,1276682.667756,0,,,
+memory,nested_insert,Nested · insert,net,5,rows/s,25000,9799000,2551280.742933,0,,,
+memory,nested_select,Nested · point read,net,5,queries/s,25000,8908400,2806340.083517,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,net,5,rows/s,25000,5862800,4264174.114757,35930553963916,,,
+memory,seq,Sequential insert,rust,5,rows/s,100000,27885100,3586144.571832,0,,,
+memory,random,Random insert,rust,5,rows/s,100000,57384600,1742627.813037,0,,,
+memory,point,Point read,rust,5,queries/s,100000,40055600,2496529.823545,3289558560,,,
+memory,mixed,Point read · 90% hits,rust,5,queries/s,100000,37589100,2660345.685318,2961236082,,,
+memory,forward,SelectForward,rust,5,rows/s,100000,27048700,3697035.347355,3289558560,,,
+memory,backward,SelectBackward,rust,5,rows/s,100000,26914500,3715469.356666,3289558560,,,
+memory,range32,Range · 32 rows,rust,5,queries/s,3125,29571300,105676.787967,3289558560,,,
+memory,range1000,"Range · 1,000 rows",rust,5,queries/s,100,27661600,3615.119877,3289558560,,,
+memory,prefix,Prefix · 256 rows,rust,5,queries/s,390,32889000,11858.068047,3284336640,,,
+memory,read4,Point read · 4 threads,rust,5,queries/s,100000,26113100,3829495.540552,3289558560,,,
+memory,write4,Insert · 4 writers,rust,5,rows/s,100000,15870400,6301038.411130,0,,,
+memory,update,Random update,rust,5,rows/s,25000,12582400,1986902.339776,0,,,
+memory,delete,Random remove,rust,5,rows/s,10000,5672300,1762953.299367,0,,,
+memory,nested_insert,Nested · insert,rust,5,rows/s,25000,10206400,2449443.486440,0,,,
+memory,nested_select,Nested · point read,rust,5,queries/s,25000,5128800,4874434.565590,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,rust,5,rows/s,25000,3159700,7912143.557933,35930553963916,,,
+memory,seq,Sequential insert,rust,6,rows/s,100000,28359600,3526142.822889,0,,,
+memory,random,Random insert,rust,6,rows/s,100000,59343800,1685095.999919,0,,,
+memory,point,Point read,rust,6,queries/s,100000,39924200,2504746.494607,3289558560,,,
+memory,mixed,Point read · 90% hits,rust,6,queries/s,100000,37266300,2683389.550344,2961236082,,,
+memory,forward,SelectForward,rust,6,rows/s,100000,26594400,3760190.115212,3289558560,,,
+memory,backward,SelectBackward,rust,6,rows/s,100000,26290100,3803713.184811,3289558560,,,
+memory,range32,Range · 32 rows,rust,6,queries/s,3125,29699400,105220.980895,3289558560,,,
+memory,range1000,"Range · 1,000 rows",rust,6,queries/s,100,27745300,3604.214047,3289558560,,,
+memory,prefix,Prefix · 256 rows,rust,6,queries/s,390,32932800,11842.297041,3284336640,,,
+memory,read4,Point read · 4 threads,rust,6,queries/s,100000,24769300,4037255.796490,3289558560,,,
+memory,write4,Insert · 4 writers,rust,6,rows/s,100000,15012300,6661204.478994,0,,,
+memory,update,Random update,rust,6,rows/s,25000,12796000,1953735.542357,0,,,
+memory,delete,Random remove,rust,6,rows/s,10000,5705500,1752694.768206,0,,,
+memory,nested_insert,Nested · insert,rust,6,rows/s,25000,10236600,2442217.142411,0,,,
+memory,nested_select,Nested · point read,rust,6,queries/s,25000,5260400,4752490.304920,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,rust,6,rows/s,25000,3202400,7806645.016238,35930553963916,,,
+memory,seq,Sequential insert,net,6,rows/s,100000,38851800,2573883.320721,0,,,
+memory,random,Random insert,net,6,rows/s,100000,62428100,1601842.759911,0,,,
+memory,point,Point read,net,6,queries/s,100000,37612500,2658690.594882,3289558560,,,
+memory,mixed,Point read · 90% hits,net,6,queries/s,100000,32437300,3082870.645831,2961236082,,,
+memory,forward,SelectForward,net,6,rows/s,100000,34838000,2870428.842069,3289558560,,,
+memory,backward,SelectBackward,net,6,rows/s,100000,35770600,2795591.910675,3289558560,,,
+memory,range32,Range · 32 rows,net,6,queries/s,3125,63984800,48839.724435,3289558560,,,
+memory,range1000,"Range · 1,000 rows",net,6,queries/s,100,36761300,2720.252004,3289558560,,,
+memory,prefix,Prefix · 256 rows,net,6,queries/s,390,40358200,9663.463683,3284336640,,,
+memory,read4,Point read · 4 threads,net,6,queries/s,100000,35275900,2834796.560825,3289558560,,,
+memory,write4,Insert · 4 writers,net,6,rows/s,100000,29134400,3432368.608930,0,,,
+memory,update,Random update,net,6,rows/s,25000,63668500,392658.850138,0,,,
+memory,delete,Random remove,net,6,rows/s,10000,7439400,1344194.424282,0,,,
+memory,nested_insert,Nested · insert,net,6,rows/s,25000,10137700,2466042.593488,0,,,
+memory,nested_select,Nested · point read,net,6,queries/s,25000,9367800,2668716.240740,35930553963916,,,
+memory,nested_scan,Nested · SelectForward,net,6,rows/s,25000,5850100,4273431.223398,35930553963916,,,
+disk,text_insert,WABI · index documents,net,1,docs/s,10000,406078100,24625.804741,0,,,
+disk,exact,WABI · exact tag,net,1,queries/s,200,16044300,12465.486185,99990000,,,
+disk,substring,WABI · substring,net,1,queries/s,200,14858700,13460.127737,99990000,,,
+disk,vector_insert,HNSW · build graph,net,1,vectors/s,10000,2080493200,4806.552600,0,,,
+disk,knn,HNSW · top 10,net,1,queries/s,200,73037400,2738.323106,0,,,
+disk,text_insert,WABI · index documents,rust,1,docs/s,10000,131265100,76181.711666,0,,,
+disk,exact,WABI · exact tag,rust,1,queries/s,200,12467600,16041.579775,99990000,,,
+disk,substring,WABI · substring,rust,1,queries/s,200,11041200,18113.973119,99990000,,,
+disk,vector_insert,HNSW · build graph,rust,1,vectors/s,10000,2059213100,4856.223962,0,,,
+disk,knn,HNSW · top 10,rust,1,queries/s,200,60249300,3319.540642,0,,,
+disk,text_insert,WABI · index documents,rust,2,docs/s,10000,215191200,46470.301760,0,,,
+disk,exact,WABI · exact tag,rust,2,queries/s,200,22933500,8720.866854,99990000,,,
+disk,substring,WABI · substring,rust,2,queries/s,200,21223200,9423.649591,99990000,,,
+disk,vector_insert,HNSW · build graph,rust,2,vectors/s,10000,2250705200,4443.051893,0,,,
+disk,knn,HNSW · top 10,rust,2,queries/s,200,64194700,3115.521998,0,,,
+disk,text_insert,WABI · index documents,net,2,docs/s,10000,407099200,24564.037463,0,,,
+disk,exact,WABI · exact tag,net,2,queries/s,200,15450800,12944.313563,99990000,,,
+disk,substring,WABI · substring,net,2,queries/s,200,15171800,13182.351468,99990000,,,
+disk,vector_insert,HNSW · build graph,net,2,vectors/s,10000,2093129200,4777.535950,0,,,
+disk,knn,HNSW · top 10,net,2,queries/s,200,71910500,2781.235007,0,,,
+disk,text_insert,WABI · index documents,net,3,docs/s,10000,405935000,24634.485817,0,,,
+disk,exact,WABI · exact tag,net,3,queries/s,200,14062100,14222.626777,99990000,,,
+disk,substring,WABI · substring,net,3,queries/s,200,14512200,13781.507973,99990000,,,
+disk,vector_insert,HNSW · build graph,net,3,vectors/s,10000,2067345200,4837.121541,0,,,
+disk,knn,HNSW · top 10,net,3,queries/s,200,69080100,2895.189787,0,,,
+disk,text_insert,WABI · index documents,rust,3,docs/s,10000,134781400,74194.213742,0,,,
+disk,exact,WABI · exact tag,rust,3,queries/s,200,12704100,15742.949127,99990000,,,
+disk,substring,WABI · substring,rust,3,queries/s,200,11186900,17878.053795,99990000,,,
+disk,vector_insert,HNSW · build graph,rust,3,vectors/s,10000,2127560900,4700.217982,0,,,
+disk,knn,HNSW · top 10,rust,3,queries/s,200,63540100,3147.618590,0,,,
+disk,text_insert,WABI · index documents,rust,4,docs/s,10000,131043100,76310.771036,0,,,
+disk,exact,WABI · exact tag,rust,4,queries/s,200,12601600,15871.000508,99990000,,,
+disk,substring,WABI · substring,rust,4,queries/s,200,10988400,18201.011976,99990000,,,
+disk,vector_insert,HNSW · build graph,rust,4,vectors/s,10000,2077700100,4813.014159,0,,,
+disk,knn,HNSW · top 10,rust,4,queries/s,200,61900300,3231.002111,0,,,
+disk,text_insert,WABI · index documents,net,4,docs/s,10000,404574000,24717.357022,0,,,
+disk,exact,WABI · exact tag,net,4,queries/s,200,14220000,14064.697609,99990000,,,
+disk,substring,WABI · substring,net,4,queries/s,200,14673600,13629.920401,99990000,,,
+disk,vector_insert,HNSW · build graph,net,4,vectors/s,10000,2086736200,4792.172580,0,,,
+disk,knn,HNSW · top 10,net,4,queries/s,200,72777500,2748.102092,0,,,
+disk,text_insert,WABI · index documents,net,5,docs/s,10000,404160800,24742.627192,0,,,
+disk,exact,WABI · exact tag,net,5,queries/s,200,14277800,14007.760299,99990000,,,
+disk,substring,WABI · substring,net,5,queries/s,200,14806700,13507.398678,99990000,,,
+disk,vector_insert,HNSW · build graph,net,5,vectors/s,10000,2069943400,4831.049970,0,,,
+disk,knn,HNSW · top 10,net,5,queries/s,200,70561900,2834.390797,0,,,
+disk,text_insert,WABI · index documents,rust,5,docs/s,10000,146134400,68430.157444,0,,,
+disk,exact,WABI · exact tag,rust,5,queries/s,200,12635100,15828.921022,99990000,,,
+disk,substring,WABI · substring,rust,5,queries/s,200,11076600,18056.082191,99990000,,,
+disk,vector_insert,HNSW · build graph,rust,5,vectors/s,10000,2238613400,4467.050899,0,,,
+disk,knn,HNSW · top 10,rust,5,queries/s,200,68424600,2922.925381,0,,,
+disk,text_insert,WABI · index documents,rust,6,docs/s,10000,138434100,72236.537096,0,,,
+disk,exact,WABI · exact tag,rust,6,queries/s,200,12287900,16276.174123,99990000,,,
+disk,substring,WABI · substring,rust,6,queries/s,200,11813300,16930.070344,99990000,,,
+disk,vector_insert,HNSW · build graph,rust,6,vectors/s,10000,2128866300,4697.335854,0,,,
+disk,knn,HNSW · top 10,rust,6,queries/s,200,67438400,2965.669411,0,,,
+disk,text_insert,WABI · index documents,net,6,docs/s,10000,407267700,24553.874515,0,,,
+disk,exact,WABI · exact tag,net,6,queries/s,200,15580400,12836.640908,99990000,,,
+disk,substring,WABI · substring,net,6,queries/s,200,15375900,13007.368674,99990000,,,
+disk,vector_insert,HNSW · build graph,net,6,vectors/s,10000,2267943500,4409.280919,0,,,
+disk,knn,HNSW · top 10,net,6,queries/s,200,71563800,2794.709057,0,,,
+memory,text_insert,WABI · index documents,net,1,docs/s,10000,297240900,33642.745665,0,,,
+memory,exact,WABI · exact tag,net,1,queries/s,200,9552700,20936.489160,99990000,,,
+memory,substring,WABI · substring,net,1,queries/s,200,9017900,22178.112421,99990000,,,
+memory,vector_insert,HNSW · build graph,net,1,vectors/s,10000,2073142000,4823.596261,0,,,
+memory,knn,HNSW · top 10,net,1,queries/s,200,72674000,2752.015852,0,,,
+memory,text_insert,WABI · index documents,rust,1,docs/s,10000,95883400,104293.339619,0,,,
+memory,exact,WABI · exact tag,rust,1,queries/s,200,9736200,20541.895195,99990000,,,
+memory,substring,WABI · substring,rust,1,queries/s,200,8689100,23017.343568,99990000,,,
+memory,vector_insert,HNSW · build graph,rust,1,vectors/s,10000,2032975700,4918.897948,0,,,
+memory,knn,HNSW · top 10,rust,1,queries/s,200,53260900,3755.099895,0,,,
+memory,text_insert,WABI · index documents,rust,2,docs/s,10000,90368600,110657.905511,0,,,
+memory,exact,WABI · exact tag,rust,2,queries/s,200,9395500,21286.786227,99990000,,,
+memory,substring,WABI · substring,rust,2,queries/s,200,8605400,23241.220629,99990000,,,
+memory,vector_insert,HNSW · build graph,rust,2,vectors/s,10000,2079403700,4809.070985,0,,,
+memory,knn,HNSW · top 10,rust,2,queries/s,200,50789800,3937.798534,0,,,
+memory,text_insert,WABI · index documents,net,2,docs/s,10000,313306300,31917.647363,0,,,
+memory,exact,WABI · exact tag,net,2,queries/s,200,10119800,19763.236428,99990000,,,
+memory,substring,WABI · substring,net,2,queries/s,200,9272600,21568.923495,99990000,,,
+memory,vector_insert,HNSW · build graph,net,2,vectors/s,10000,2024083000,4940.508863,0,,,
+memory,knn,HNSW · top 10,net,2,queries/s,200,68425400,2922.891207,0,,,
+memory,text_insert,WABI · index documents,net,3,docs/s,10000,309044400,32357.810075,0,,,
+memory,exact,WABI · exact tag,net,3,queries/s,200,9348900,21392.891142,99990000,,,
+memory,substring,WABI · substring,net,3,queries/s,200,8800800,22725.206799,99990000,,,
+memory,vector_insert,HNSW · build graph,net,3,vectors/s,10000,2034771100,4914.557711,0,,,
+memory,knn,HNSW · top 10,net,3,queries/s,200,68270700,2929.514418,0,,,
+memory,text_insert,WABI · index documents,rust,3,docs/s,10000,90638500,110328.392460,0,,,
+memory,exact,WABI · exact tag,rust,3,queries/s,200,9655400,20713.797460,99990000,,,
+memory,substring,WABI · substring,rust,3,queries/s,200,8637400,23155.116123,99990000,,,
+memory,vector_insert,HNSW · build graph,rust,3,vectors/s,10000,2114364900,4729.552595,0,,,
+memory,knn,HNSW · top 10,rust,3,queries/s,200,55265900,3618.868054,0,,,
+memory,text_insert,WABI · index documents,rust,4,docs/s,10000,90461200,110544.631289,0,,,
+memory,exact,WABI · exact tag,rust,4,queries/s,200,10129300,19744.701016,99990000,,,
+memory,substring,WABI · substring,rust,4,queries/s,200,8631200,23171.749004,99990000,,,
+memory,vector_insert,HNSW · build graph,rust,4,vectors/s,10000,2176778900,4593.943831,0,,,
+memory,knn,HNSW · top 10,rust,4,queries/s,200,49841500,4012.720323,0,,,
+memory,text_insert,WABI · index documents,net,4,docs/s,10000,312148200,32036.064920,0,,,
+memory,exact,WABI · exact tag,net,4,queries/s,200,9494300,21065.270741,99990000,,,
+memory,substring,WABI · substring,net,4,queries/s,200,8751700,22852.702903,99990000,,,
+memory,vector_insert,HNSW · build graph,net,4,vectors/s,10000,2172586300,4602.809104,0,,,
+memory,knn,HNSW · top 10,net,4,queries/s,200,83911000,2383.477732,0,,,
+memory,text_insert,WABI · index documents,net,5,docs/s,10000,345084800,28978.384443,0,,,
+memory,exact,WABI · exact tag,net,5,queries/s,200,16304400,12266.627413,99990000,,,
+memory,substring,WABI · substring,net,5,queries/s,200,15833000,12631.844881,99990000,,,
+memory,vector_insert,HNSW · build graph,net,5,vectors/s,10000,2735913000,3655.086986,0,,,
+memory,knn,HNSW · top 10,net,5,queries/s,200,89425000,2236.511043,0,,,
+memory,text_insert,WABI · index documents,rust,5,docs/s,10000,114454700,87370.811334,0,,,
+memory,exact,WABI · exact tag,rust,5,queries/s,200,13583500,14723.745721,99990000,,,
+memory,substring,WABI · substring,rust,5,queries/s,200,10636100,18803.884883,99990000,,,
+memory,vector_insert,HNSW · build graph,rust,5,vectors/s,10000,2365293200,4227.805669,0,,,
+memory,knn,HNSW · top 10,rust,5,queries/s,200,63641600,3142.598552,0,,,
+memory,text_insert,WABI · index documents,rust,6,docs/s,10000,119877400,83418.559295,0,,,
+memory,exact,WABI · exact tag,rust,6,queries/s,200,12237000,16343.875133,99990000,,,
+memory,substring,WABI · substring,rust,6,queries/s,200,10713600,18667.861410,99990000,,,
+memory,vector_insert,HNSW · build graph,rust,6,vectors/s,10000,2351680300,4252.278679,0,,,
+memory,knn,HNSW · top 10,rust,6,queries/s,200,70560500,2834.447035,0,,,
+memory,text_insert,WABI · index documents,net,6,docs/s,10000,397169300,25178.179683,0,,,
+memory,exact,WABI · exact tag,net,6,queries/s,200,11621100,17210.074778,99990000,,,
+memory,substring,WABI · substring,net,6,queries/s,200,10920700,18313.844351,99990000,,,
+memory,vector_insert,HNSW · build graph,net,6,vectors/s,10000,2449017100,4083.270795,0,,,
+memory,knn,HNSW · top 10,net,6,queries/s,200,93669900,2135.157612,0,,,
+main,seq,Sequential insert,net,1,rows/s,1000000,703704000,1421052.033241,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,net,1,rows/s,1000000,14125104300,70795.937415,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,net,1,rows/s,1000000,15899990200,62893.120525,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,net,1,rows/s,200000,12584692800,15892.322775,3130150519115716829,200000,56693687,
+main,random,Random insert,net,1,rows/s,1000000,1537826700,650268.329975,-7139303159362386508,1000000,278056560,
+variants,random_rks,Random insert · RKS,net,1,rows/s,1000000,2521888000,396528.315294,-7139303159362386508,1000000,291263523,
+main,point,Point read,net,1,queries/s,250000,567752400,440332.792957,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,net,1,queries/s,250000,466516400,535886.841277,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,net,1,rows/s,1000000,424638700,2354943.155205,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,net,1,rows/s,1000000,436374900,2291607.514548,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",net,1,rows/s,1000000,468747500,2133344.711172,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,net,1,queries/s,400000,316888000,1262275.630507,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,net,1,rows/s,1000000,458925100,2179004.809282,-332110516311764940,1000000,282322837,
+main,update,Random update,net,1,rows/s,250000,6886734700,36301.674290,-5216091695499725033,250000,348333135,
+variants,update_rks,Update · RKS,net,1,rows/s,250000,5098644100,49032.643796,-5216091695499725033,250000,355372419,
+variants,update_append,"Update · RKS, no overwrite",net,1,rows/s,250000,1399180300,178676.043395,-5216091695499725033,250000,366971900,
+main,delete,Random remove,net,1,rows/s,100000,1111108800,90000.187200,19827219482965,100000,285122419,
+variants,delete_sorted,Remove · sorted,net,1,rows/s,100000,619618300,161389.681357,19827219482965,100000,285122419,
+main,seq,Sequential insert,rust,1,rows/s,1000000,438820800,2278834.549319,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,rust,1,rows/s,1000000,13833602800,72287.748496,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,rust,1,rows/s,1000000,15715818600,63630.156688,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,rust,1,rows/s,200000,12604888200,15866.860287,3130150519115716829,200000,56696526,
+main,random,Random insert,rust,1,rows/s,1000000,1178959200,848205.773363,-7139303159362386508,1000000,278056000,
+variants,random_rks,Random insert · RKS,rust,1,rows/s,1000000,2141805000,466895.912560,-7139303159362386508,1000000,278056000,
+main,point,Point read,rust,1,queries/s,250000,755416200,330943.392530,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,rust,1,queries/s,250000,560104200,446345.519280,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,rust,1,rows/s,1000000,384240400,2602537.369834,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,rust,1,rows/s,1000000,406565400,2459628.881356,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",rust,1,rows/s,1000000,436990900,2288377.172156,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,rust,1,queries/s,400000,364578400,1097157.703254,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,rust,1,rows/s,1000000,528226300,1893128.002146,-332110516311764940,1000000,282322837,
+main,update,Random update,rust,1,rows/s,250000,5274912100,47394.154682,-5216091695499725033,250000,348306000,
+variants,update_rks,Update · RKS,rust,1,rows/s,250000,4497772300,55583.071646,-5216091695499725033,250000,348306000,
+variants,update_append,"Update · RKS, no overwrite",rust,1,rows/s,250000,1837823100,136030.502609,-5216091695499725033,250000,352860999,
+main,delete,Random remove,rust,1,rows/s,100000,900210900,111085.080174,19827219482965,100000,285150716,
+variants,delete_sorted,Remove · sorted,rust,1,rows/s,100000,777400200,128633.874805,19827219482965,100000,285150716,
+main,seq,Sequential insert,rust,2,rows/s,1000000,563164800,1775679.161766,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,rust,2,rows/s,1000000,14005209400,71402.002743,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,rust,2,rows/s,1000000,15788295000,63338.061520,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,rust,2,rows/s,200000,12697500500,15751.131492,3130150519115716829,200000,56696526,
+main,random,Random insert,rust,2,rows/s,1000000,903002500,1107416.646133,-7139303159362386508,1000000,278056000,
+variants,random_rks,Random insert · RKS,rust,2,rows/s,1000000,2104607600,475147.956322,-7139303159362386508,1000000,278056000,
+main,point,Point read,rust,2,queries/s,250000,631045600,396167.883906,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,rust,2,queries/s,250000,616340100,405620.208713,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,rust,2,rows/s,1000000,598505200,1670829.259295,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,rust,2,rows/s,1000000,523300300,1910948.646504,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",rust,2,rows/s,1000000,503927200,1984413.621650,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,rust,2,queries/s,400000,366276400,1092071.452051,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,rust,2,rows/s,1000000,602779700,1658980.884725,-332110516311764940,1000000,282322837,
+main,update,Random update,rust,2,rows/s,250000,5883889600,42488.900540,-5216091695499725033,250000,348306000,
+variants,update_rks,Update · RKS,rust,2,rows/s,250000,4848903500,51558.048124,-5216091695499725033,250000,348306000,
+variants,update_append,"Update · RKS, no overwrite",rust,2,rows/s,250000,1387168400,180223.251914,-5216091695499725033,250000,352860999,
+main,delete,Random remove,rust,2,rows/s,100000,887763900,112642.561834,19827219482965,100000,285150716,
+variants,delete_sorted,Remove · sorted,rust,2,rows/s,100000,471097100,212270.463987,19827219482965,100000,285150716,
+main,seq,Sequential insert,net,2,rows/s,1000000,735955300,1358778.175794,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,net,2,rows/s,1000000,14206420200,70390.709688,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,net,2,rows/s,1000000,16078969000,62193.042352,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,net,2,rows/s,200000,12634989000,15829.060081,3130150519115716829,200000,56693327,
+main,random,Random insert,net,2,rows/s,1000000,1003433200,996578.546534,-7139303159362386508,1000000,278056560,
+variants,random_rks,Random insert · RKS,net,2,rows/s,1000000,2032602400,491980.133449,-7139303159362386508,1000000,291263523,
+main,point,Point read,net,2,queries/s,250000,401206200,623120.978689,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,net,2,queries/s,250000,384366200,650421.395013,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,net,2,rows/s,1000000,358657300,2788176.903133,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,net,2,rows/s,1000000,391010600,2557475.423940,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",net,2,rows/s,1000000,371804600,2689584.798036,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,net,2,queries/s,400000,268529100,1489596.472040,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,net,2,rows/s,1000000,565631500,1767935.484498,-332110516311764940,1000000,282322837,
+main,update,Random update,net,2,rows/s,250000,6996242700,35733.465907,-5216091695499725033,250000,348333135,
+variants,update_rks,Update · RKS,net,2,rows/s,250000,5264590800,47487.071550,-5216091695499725033,250000,355372419,
+variants,update_append,"Update · RKS, no overwrite",net,2,rows/s,250000,1530935600,163298.835039,-5216091695499725033,250000,366971900,
+main,delete,Random remove,net,2,rows/s,100000,1334762800,74919.678613,19827219482965,100000,285122419,
+variants,delete_sorted,Remove · sorted,net,2,rows/s,100000,735914400,135885.369277,19827219482965,100000,285122419,
+main,seq,Sequential insert,net,3,rows/s,1000000,903000300,1107419.344157,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,net,3,rows/s,1000000,14345100200,69710.213666,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,net,3,rows/s,1000000,16086008100,62165.827207,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,net,3,rows/s,200000,12591543200,15883.676593,3130150519115716829,200000,56693313,
+main,random,Random insert,net,3,rows/s,1000000,1511776400,661473.482454,-7139303159362386508,1000000,278056560,
+variants,random_rks,Random insert · RKS,net,3,rows/s,1000000,2965829900,337173.753626,-7139303159362386508,1000000,291263523,
+main,point,Point read,net,3,queries/s,250000,641914800,389459.785006,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,net,3,queries/s,250000,663939200,376540.502504,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,net,3,rows/s,1000000,519945800,1923277.387758,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,net,3,rows/s,1000000,449274000,2225813.200853,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",net,3,rows/s,1000000,453982600,2202727.593525,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,net,3,queries/s,400000,345549300,1157577.225594,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,net,3,rows/s,1000000,553085200,1808039.701659,-332110516311764940,1000000,282322837,
+main,update,Random update,net,3,rows/s,250000,8129607000,30751.794029,-5216091695499725033,250000,348333135,
+variants,update_rks,Update · RKS,net,3,rows/s,250000,5366104000,46588.735515,-5216091695499725033,250000,355372419,
+variants,update_append,"Update · RKS, no overwrite",net,3,rows/s,250000,1659700000,150629.631861,-5216091695499725033,250000,366971900,
+main,delete,Random remove,net,3,rows/s,100000,1372473700,72861.141164,19827219482965,100000,285122419,
+variants,delete_sorted,Remove · sorted,net,3,rows/s,100000,702531600,142342.351575,19827219482965,100000,285122419,
+main,seq,Sequential insert,rust,3,rows/s,1000000,526254600,1900220.919684,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,rust,3,rows/s,1000000,14084191600,71001.590180,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,rust,3,rows/s,1000000,15816074800,63226.812761,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,rust,3,rows/s,200000,12469593000,16039.015868,3130150519115716829,200000,56696526,
+main,random,Random insert,rust,3,rows/s,1000000,1063611600,940192.829789,-7139303159362386508,1000000,278056000,
+variants,random_rks,Random insert · RKS,rust,3,rows/s,1000000,2130544800,469363.516787,-7139303159362386508,1000000,278056000,
+main,point,Point read,rust,3,queries/s,250000,674499500,370645.196920,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,rust,3,queries/s,250000,610928300,409213.323397,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,rust,3,rows/s,1000000,424819100,2353943.125439,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,rust,3,rows/s,1000000,386534200,2587093.198998,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",rust,3,rows/s,1000000,481934700,2074969.907749,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,rust,3,queries/s,400000,354792900,1127418.276972,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,rust,3,rows/s,1000000,579095400,1726831.192235,-332110516311764940,1000000,282322837,
+main,update,Random update,rust,3,rows/s,250000,5460725600,45781.461716,-5216091695499725033,250000,348306000,
+variants,update_rks,Update · RKS,rust,3,rows/s,250000,4768892200,52423.076370,-5216091695499725033,250000,348306000,
+variants,update_append,"Update · RKS, no overwrite",rust,3,rows/s,250000,1614159600,154879.356416,-5216091695499725033,250000,352860999,
+main,delete,Random remove,rust,3,rows/s,100000,888726300,112520.581421,19827219482965,100000,285150716,
+variants,delete_sorted,Remove · sorted,rust,3,rows/s,100000,675861800,147959.242555,19827219482965,100000,285150716,
+main,seq,Sequential insert,rust,4,rows/s,1000000,573581400,1743431.708211,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,rust,4,rows/s,1000000,14260984300,70121.387063,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,rust,4,rows/s,1000000,15856343000,63066.244215,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,rust,4,rows/s,200000,12615286600,15853.781713,3130150519115716829,200000,56696526,
+main,random,Random insert,rust,4,rows/s,1000000,1162389200,860297.050248,-7139303159362386508,1000000,278056000,
+variants,random_rks,Random insert · RKS,rust,4,rows/s,1000000,2212143600,452050.219525,-7139303159362386508,1000000,278056000,
+main,point,Point read,rust,4,queries/s,250000,660376300,378572.035368,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,rust,4,queries/s,250000,622819900,401400.147940,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,rust,4,rows/s,1000000,520727000,1920392.067244,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,rust,4,rows/s,1000000,506328000,1975004.345010,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",rust,4,rows/s,1000000,609284600,1641269.121196,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,rust,4,queries/s,400000,367052600,1089762.066799,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,rust,4,rows/s,1000000,600797700,1664453.775372,-332110516311764940,1000000,282322837,
+main,update,Random update,rust,4,rows/s,250000,5664403100,44135.277025,-5216091695499725033,250000,348306000,
+variants,update_rks,Update · RKS,rust,4,rows/s,250000,4677796300,53443.968905,-5216091695499725033,250000,348306000,
+variants,update_append,"Update · RKS, no overwrite",rust,4,rows/s,250000,1788900800,139750.622282,-5216091695499725033,250000,352860999,
+main,delete,Random remove,rust,4,rows/s,100000,880096400,113623.916653,19827219482965,100000,285150716,
+variants,delete_sorted,Remove · sorted,rust,4,rows/s,100000,739454900,135234.751977,19827219482965,100000,285150716,
+main,seq,Sequential insert,net,4,rows/s,1000000,838889100,1192052.680146,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,net,4,rows/s,1000000,14170736800,70567.960870,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,net,4,rows/s,1000000,16108716300,62078.193034,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,net,4,rows/s,200000,12505958400,15992.376882,3130150519115716829,200000,56693673,
+main,random,Random insert,net,4,rows/s,1000000,1885273200,530427.102024,-7139303159362386508,1000000,278056560,
+variants,random_rks,Random insert · RKS,net,4,rows/s,1000000,3313267900,301816.825618,-7139303159362386508,1000000,291263523,
+main,point,Point read,net,4,queries/s,250000,543644000,459859.761167,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,net,4,queries/s,250000,588802400,424590.660636,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,net,4,rows/s,1000000,498421900,2006332.386278,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,net,4,rows/s,1000000,549383700,1820221.459064,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",net,4,rows/s,1000000,497929400,2008316.841705,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,net,4,queries/s,400000,373846300,1069958.429440,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,net,4,rows/s,1000000,549287800,1820539.251008,-332110516311764940,1000000,282322837,
+main,update,Random update,net,4,rows/s,250000,7517353900,33256.382941,-5216091695499725033,250000,348333135,
+variants,update_rks,Update · RKS,net,4,rows/s,250000,5343569400,46785.206907,-5216091695499725033,250000,355372419,
+variants,update_append,"Update · RKS, no overwrite",net,4,rows/s,250000,1468771000,170210.332312,-5216091695499725033,250000,366971900,
+main,delete,Random remove,net,4,rows/s,100000,1388960300,71996.298238,19827219482965,100000,285122419,
+variants,delete_sorted,Remove · sorted,net,4,rows/s,100000,698556700,143152.302454,19827219482965,100000,285122419,
+main,seq,Sequential insert,net,5,rows/s,1000000,713923300,1400710.692591,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,net,5,rows/s,1000000,13884809100,72021.155840,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,net,5,rows/s,1000000,15820122000,63210.637693,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,net,5,rows/s,200000,12748672300,15687.908144,3130150519115716829,200000,56693673,
+main,random,Random insert,net,5,rows/s,1000000,997587200,1002418.635684,-7139303159362386508,1000000,278056560,
+variants,random_rks,Random insert · RKS,net,5,rows/s,1000000,1996395000,500902.877437,-7139303159362386508,1000000,291263523,
+main,point,Point read,net,5,queries/s,250000,399454400,625853.664398,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,net,5,queries/s,250000,377536100,662188.331129,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,net,5,rows/s,1000000,339323500,2947040.213837,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,net,5,rows/s,1000000,349433300,2861776.482093,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",net,5,rows/s,1000000,361632400,2765238.955359,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,net,5,queries/s,400000,259432700,1541825.683501,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,net,5,rows/s,1000000,365442200,2736410.846914,-332110516311764940,1000000,282322837,
+main,update,Random update,net,5,rows/s,250000,5626597600,44431.825016,-5216091695499725033,250000,348333135,
+variants,update_rks,Update · RKS,net,5,rows/s,250000,4106856200,60873.813892,-5216091695499725033,250000,355372419,
+variants,update_append,"Update · RKS, no overwrite",net,5,rows/s,250000,1105403600,226161.738572,-5216091695499725033,250000,366971900,
+main,delete,Random remove,net,5,rows/s,100000,902394200,110816.315087,19827219482965,100000,285122419,
+variants,delete_sorted,Remove · sorted,net,5,rows/s,100000,489963300,204096.919096,19827219482965,100000,285122419,
+main,seq,Sequential insert,rust,5,rows/s,1000000,408138400,2450149.263093,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,rust,5,rows/s,1000000,13730042200,72832.988088,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,rust,5,rows/s,1000000,15560409500,64265.660875,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,rust,5,rows/s,200000,12725411800,15716.583726,3130150519115716829,200000,56696526,
+main,random,Random insert,rust,5,rows/s,1000000,855397800,1169046.728902,-7139303159362386508,1000000,278056000,
+variants,random_rks,Random insert · RKS,rust,5,rows/s,1000000,1846705100,541504.975537,-7139303159362386508,1000000,278056000,
+main,point,Point read,rust,5,queries/s,250000,610268300,409655.884141,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,rust,5,queries/s,250000,552882800,452175.397752,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,rust,5,rows/s,1000000,388829000,2571824.632422,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,rust,5,rows/s,1000000,284190500,3518766.461229,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",rust,5,rows/s,1000000,463565200,2157193.853206,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,rust,5,queries/s,400000,288282200,1387529.302884,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,rust,5,rows/s,1000000,557415700,1793993.244180,-332110516311764940,1000000,282322837,
+main,update,Random update,rust,5,rows/s,250000,4874954100,51282.534127,-5216091695499725033,250000,348306000,
+variants,update_rks,Update · RKS,rust,5,rows/s,250000,4079370300,61283.968263,-5216091695499725033,250000,348306000,
+variants,update_append,"Update · RKS, no overwrite",rust,5,rows/s,250000,1473318200,169685.000837,-5216091695499725033,250000,352860999,
+main,delete,Random remove,rust,5,rows/s,100000,791360200,126364.707247,19827219482965,100000,285150716,
+variants,delete_sorted,Remove · sorted,rust,5,rows/s,100000,541948800,184519.275622,19827219482965,100000,285150716,
+main,seq,Sequential insert,rust,6,rows/s,1000000,452684800,2209042.583272,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,rust,6,rows/s,1000000,13943575400,71717.616989,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,rust,6,rows/s,1000000,15799020000,63295.065137,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,rust,6,rows/s,200000,12683061200,15769.063702,3130150519115716829,200000,56696526,
+main,random,Random insert,rust,6,rows/s,1000000,788910800,1267570.427481,-7139303159362386508,1000000,278056000,
+variants,random_rks,Random insert · RKS,rust,6,rows/s,1000000,1369718200,730077.179379,-7139303159362386508,1000000,278056000,
+main,point,Point read,rust,6,queries/s,250000,518292600,482353.018353,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,rust,6,queries/s,250000,447067200,559200.048673,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,rust,6,rows/s,1000000,315806900,3166491.929087,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,rust,6,rows/s,1000000,293066800,3412191.350231,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",rust,6,rows/s,1000000,381179600,2623435.252044,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,rust,6,queries/s,400000,259779100,1539769.750530,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,rust,6,rows/s,1000000,442172900,2261558.770336,-332110516311764940,1000000,282322837,
+main,update,Random update,rust,6,rows/s,250000,4680939600,53408.080720,-5216091695499725033,250000,348306000,
+variants,update_rks,Update · RKS,rust,6,rows/s,250000,4360664400,57330.713182,-5216091695499725033,250000,348306000,
+variants,update_append,"Update · RKS, no overwrite",rust,6,rows/s,250000,1444466100,173074.328293,-5216091695499725033,250000,352860999,
+main,delete,Random remove,rust,6,rows/s,100000,833444100,119984.051720,19827219482965,100000,285150716,
+variants,delete_sorted,Remove · sorted,rust,6,rows/s,100000,630121300,158699.602759,19827219482965,100000,285150716,
+main,seq,Sequential insert,net,6,rows/s,1000000,809096500,1235946.515650,-7139303159362386508,1000000,278056000,
+main,batch,Batched insert,net,6,rows/s,1000000,14241650300,70216.581571,-7139303159362386508,1000000,278389987,
+variants,batch_append,Batches · no overwrite,net,6,rows/s,1000000,16015840600,62438.183857,-7139303159362386508,1000000,279960259,
+main,parallel,Insert · 20 writers,net,6,rows/s,200000,12499970800,16000.037376,3130150519115716829,200000,56693687,
+main,random,Random insert,net,6,rows/s,1000000,3430148000,291532.610255,-7139303159362386508,1000000,278056560,
+variants,random_rks,Random insert · RKS,net,6,rows/s,1000000,6105107600,163797.276890,-7139303159362386508,1000000,291263523,
+main,point,Point read,net,6,queries/s,250000,924580900,270392.780123,8408904680701277393,250000,278056000,
+main,mixed,Point read · 90% hits,net,6,queries/s,250000,929185900,269052.726693,-2449998263300648383,225000,278056000,
+main,forward,SelectForward,net,6,rows/s,1000000,859346700,1163674.684502,-7139303159362386508,1000000,278056000,
+main,backward,SelectBackward,net,6,rows/s,1000000,780370200,1281443.089447,-7139303159362386508,1000000,278056000,
+main,ranges,"Range · 1,000 rows",net,6,rows/s,1000000,906346100,1103331.277092,-7139303159362386508,1000000,278056000,
+main,read4,Point read · 4 threads,net,6,queries/s,400000,548888300,728745.721124,-7102170047071704028,400000,278056000,
+main,prefix,Composite prefix,net,6,rows/s,1000000,1200425700,833037.813169,-332110516311764940,1000000,282322837,
+main,update,Random update,net,6,rows/s,250000,12925662700,19341.368083,-5216091695499725033,250000,348333135,
+variants,update_rks,Update · RKS,net,6,rows/s,250000,7554061700,33094.778667,-5216091695499725033,250000,355372419,
+variants,update_append,"Update · RKS, no overwrite",net,6,rows/s,250000,2988429100,83655.991705,-5216091695499725033,250000,366971900,
+main,delete,Random remove,net,6,rows/s,100000,1950736000,51262.702898,19827219482965,100000,285122419,
+variants,delete_sorted,Remove · sorted,net,6,rows/s,100000,835424800,119699.582775,19827219482965,100000,285122419,
+layout,ordered,Scan after ordered insert,net,1,rows/s,100000,74550500,1341372.626609,3289558560,100000,,
+layout,shuffled,Scan after random insert,net,1,rows/s,100000,189078400,528881.141368,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,net,1,queries/s,100000,196041200,510096.857191,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,net,1,queries/s,100000,69251700,1444007.872731,3289558560,100000,,
+layout,large1,Point read · 1M keys · 1 thread,net,1,queries/s,100000,562216700,177867.359685,3288643744,100000,,
+layout,large4,Point read · 1M keys · 4 threads,net,1,queries/s,100000,222046800,450355.510640,3288643744,100000,,
+layout,ordered,Scan after ordered insert,rust,1,rows/s,100000,92234600,1084191.832566,3289558560,100000,,
+layout,shuffled,Scan after random insert,rust,1,rows/s,100000,193895200,515742.524828,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,rust,1,queries/s,100000,260962800,383196.378947,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,rust,1,queries/s,100000,103964900,961863.090331,3289558560,100000,,
+layout,large1,Point read · 1M keys · 1 thread,rust,1,queries/s,100000,513272100,194828.435054,3288643744,100000,,
+layout,large4,Point read · 1M keys · 4 threads,rust,1,queries/s,100000,198794300,503032.531617,3288643744,100000,,
+cache,cache32_1,Cache 32 MiB · pass 1,rust,1,queries/s,100000,180412900,554284.089441,3288643744,100000,,7060380
+cache,cache32_2,Cache 32 MiB · pass 2,rust,1,queries/s,100000,103856300,962868.887107,3288643744,100000,,7060380
+cache,cache320_1,Cache 320 MiB · pass 1,rust,1,queries/s,100000,318322400,314146.915203,3288643744,100000,,227937180
+cache,cache320_2,Cache 320 MiB · pass 2,rust,1,queries/s,100000,65847500,1518660.541402,3288643744,100000,,227937180
+layout,shuffled,Scan after random insert,rust,2,rows/s,100000,125100500,799357.316717,3289558560,100000,,
+layout,ordered,Scan after ordered insert,rust,2,rows/s,100000,61680400,1621260.562513,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,rust,2,queries/s,100000,62126000,1609632.038116,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,rust,2,queries/s,100000,176097000,567868.845012,3289558560,100000,,
+layout,large4,Point read · 1M keys · 4 threads,rust,2,queries/s,100000,151003100,662238.060013,3288643744,100000,,
+layout,large1,Point read · 1M keys · 1 thread,rust,2,queries/s,100000,378464700,264225.435027,3288643744,100000,,
+cache,cache320_1,Cache 320 MiB · pass 1,rust,2,queries/s,100000,232724100,429693.357929,3288643744,100000,,227937180
+cache,cache320_2,Cache 320 MiB · pass 2,rust,2,queries/s,100000,45869500,2180097.886395,3288643744,100000,,227937180
+cache,cache32_1,Cache 32 MiB · pass 1,rust,2,queries/s,100000,204963900,487890.794428,3288643744,100000,,7060380
+cache,cache32_2,Cache 32 MiB · pass 2,rust,2,queries/s,100000,79151500,1263399.935567,3288643744,100000,,7060380
+layout,shuffled,Scan after random insert,net,2,rows/s,100000,110688100,903439.484461,3289558560,100000,,
+layout,ordered,Scan after ordered insert,net,2,rows/s,100000,55145800,1813374.726634,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,net,2,queries/s,100000,53073100,1884193.687574,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,net,2,queries/s,100000,93157800,1073447.419325,3289558560,100000,,
+layout,large4,Point read · 1M keys · 4 threads,net,2,queries/s,100000,156068600,640743.878013,3288643744,100000,,
+layout,large1,Point read · 1M keys · 1 thread,net,2,queries/s,100000,254610600,392756.625215,3288643744,100000,,
+layout,shuffled,Scan after random insert,net,3,rows/s,100000,72172900,1385561.616618,3289558560,100000,,
+layout,ordered,Scan after ordered insert,net,3,rows/s,100000,38830300,2575308.457571,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,net,3,queries/s,100000,50339000,1986531.317666,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,net,3,queries/s,100000,80156500,1247559.461803,3289558560,100000,,
+layout,large4,Point read · 1M keys · 4 threads,net,3,queries/s,100000,124001900,806439.256173,3288643744,100000,,
+layout,large1,Point read · 1M keys · 1 thread,net,3,queries/s,100000,251793500,397150.839875,3288643744,100000,,
+layout,shuffled,Scan after random insert,rust,3,rows/s,100000,72272700,1383648.320874,3289558560,100000,,
+layout,ordered,Scan after ordered insert,rust,3,rows/s,100000,34712500,2880806.625855,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,rust,3,queries/s,100000,35376100,2826767.224199,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,rust,3,queries/s,100000,101984900,980537.314838,3289558560,100000,,
+layout,large4,Point read · 1M keys · 4 threads,rust,3,queries/s,100000,99672400,1003286.767450,3288643744,100000,,
+layout,large1,Point read · 1M keys · 1 thread,rust,3,queries/s,100000,240453900,415880.133364,3288643744,100000,,
+cache,cache320_1,Cache 320 MiB · pass 1,rust,3,queries/s,100000,136719200,731426.163992,3288643744,100000,,227937180
+cache,cache320_2,Cache 320 MiB · pass 2,rust,3,queries/s,100000,31004500,3225338.257350,3288643744,100000,,227937180
+cache,cache32_1,Cache 32 MiB · pass 1,rust,3,queries/s,100000,104153200,960124.124847,3288643744,100000,,7060380
+cache,cache32_2,Cache 32 MiB · pass 2,rust,3,queries/s,100000,52517800,1904116.318658,3288643744,100000,,7060380
+layout,ordered,Scan after ordered insert,rust,4,rows/s,100000,31540300,3170546.887633,3289558560,100000,,
+layout,shuffled,Scan after random insert,rust,4,rows/s,100000,69299700,1443007.689788,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,rust,4,queries/s,100000,106461700,939304.933136,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,rust,4,queries/s,100000,38829700,2575348.251467,3289558560,100000,,
+layout,large1,Point read · 1M keys · 1 thread,rust,4,queries/s,100000,259789600,384926.879290,3288643744,100000,,
+layout,large4,Point read · 1M keys · 4 threads,rust,4,queries/s,100000,90066600,1110289.496883,3288643744,100000,,
+cache,cache32_1,Cache 32 MiB · pass 1,rust,4,queries/s,100000,95889600,1042865.962524,3288643744,100000,,7060380
+cache,cache32_2,Cache 32 MiB · pass 2,rust,4,queries/s,100000,54041400,1850433.186409,3288643744,100000,,7060380
+cache,cache320_1,Cache 320 MiB · pass 1,rust,4,queries/s,100000,149051300,670909.948454,3288643744,100000,,227937180
+cache,cache320_2,Cache 320 MiB · pass 2,rust,4,queries/s,100000,29485900,3391451.507331,3288643744,100000,,227937180
+layout,ordered,Scan after ordered insert,net,4,rows/s,100000,34628800,2887769.717692,3289558560,100000,,
+layout,shuffled,Scan after random insert,net,4,rows/s,100000,66655400,1500253.542849,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,net,4,queries/s,100000,74825800,1336437.432009,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,net,4,queries/s,100000,47554500,2102850.413736,3289558560,100000,,
+layout,large1,Point read · 1M keys · 1 thread,net,4,queries/s,100000,286431000,349124.221889,3288643744,100000,,
+layout,large4,Point read · 1M keys · 4 threads,net,4,queries/s,100000,138956800,719648.120855,3288643744,100000,,
+layout,ordered,Scan after ordered insert,net,5,rows/s,100000,45168100,2213951.881970,3289558560,100000,,
+layout,shuffled,Scan after random insert,net,5,rows/s,100000,79723600,1254333.723013,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,net,5,queries/s,100000,91516300,1092701.518746,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,net,5,queries/s,100000,40492300,2469605.332372,3289558560,100000,,
+layout,large1,Point read · 1M keys · 1 thread,net,5,queries/s,100000,275455400,363035.177383,3288643744,100000,,
+layout,large4,Point read · 1M keys · 4 threads,net,5,queries/s,100000,133904200,746802.564819,3288643744,100000,,
+layout,ordered,Scan after ordered insert,rust,5,rows/s,100000,32773200,3051273.601601,3289558560,100000,,
+layout,shuffled,Scan after random insert,rust,5,rows/s,100000,76388700,1309094.146124,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,rust,5,queries/s,100000,105414900,948632.498821,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,rust,5,queries/s,100000,45091500,2217712.872714,3289558560,100000,,
+layout,large1,Point read · 1M keys · 1 thread,rust,5,queries/s,100000,255297300,391700.186410,3288643744,100000,,
+layout,large4,Point read · 1M keys · 4 threads,rust,5,queries/s,100000,111219800,899120.480346,3288643744,100000,,
+cache,cache32_1,Cache 32 MiB · pass 1,rust,5,queries/s,100000,97421800,1026464.302651,3288643744,100000,,7060380
+cache,cache32_2,Cache 32 MiB · pass 2,rust,5,queries/s,100000,58534300,1708400.032118,3288643744,100000,,7060380
+cache,cache320_1,Cache 320 MiB · pass 1,rust,5,queries/s,100000,148882200,671671.966158,3288643744,100000,,227937180
+cache,cache320_2,Cache 320 MiB · pass 2,rust,5,queries/s,100000,29425300,3398436.039735,3288643744,100000,,227937180
+layout,shuffled,Scan after random insert,rust,6,rows/s,100000,116207200,860531.877543,3289558560,100000,,
+layout,ordered,Scan after ordered insert,rust,6,rows/s,100000,45120300,2216297.320718,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,rust,6,queries/s,100000,45350300,2205057.077902,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,rust,6,queries/s,100000,153557500,651221.855005,3289558560,100000,,
+layout,large4,Point read · 1M keys · 4 threads,rust,6,queries/s,100000,153657600,650797.617560,3288643744,100000,,
+layout,large1,Point read · 1M keys · 1 thread,rust,6,queries/s,100000,351674200,284354.098197,3288643744,100000,,
+cache,cache320_1,Cache 320 MiB · pass 1,rust,6,queries/s,100000,207947400,480890.840665,3288643744,100000,,227937180
+cache,cache320_2,Cache 320 MiB · pass 2,rust,6,queries/s,100000,34004100,2940821.842072,3288643744,100000,,227937180
+cache,cache32_1,Cache 32 MiB · pass 1,rust,6,queries/s,100000,154253700,648282.666802,3288643744,100000,,7060380
+cache,cache32_2,Cache 32 MiB · pass 2,rust,6,queries/s,100000,96572700,1035489.325658,3288643744,100000,,7060380
+layout,shuffled,Scan after random insert,net,6,rows/s,100000,180115000,555200.843905,3289558560,100000,,
+layout,ordered,Scan after ordered insert,net,6,rows/s,100000,57050900,1752820.726755,3289558560,100000,,
+layout,ordered4,Point read · 100K keys · 4 threads,net,6,queries/s,100000,58316300,1714786.431924,3289558560,100000,,
+layout,ordered1,Point read · 100K keys · 1 thread,net,6,queries/s,100000,157613700,634462.613339,3289558560,100000,,
+layout,large4,Point read · 1M keys · 4 threads,net,6,queries/s,100000,212387300,470837.945583,3288643744,100000,,
+layout,large1,Point read · 1M keys · 1 thread,net,6,queries/s,100000,449551200,222444.073111,3288643744,100000,,</script>
+<footer>DBreeze · Performance report · 2026-12-26 · Windows x64</footer></main><script>const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)];
+let suite='all';
+function render(){
+ const term=$('#filter').value.trim().toLowerCase();
+ let count=0;
+ for(const panel of all('[data-suite]')){
+   let visible=0;
+   for(const row of panel.querySelectorAll('tr.case')){
+     const show=(!term||row.dataset.key.includes(term))&&(suite==='all'||panel.dataset.suite===suite);
+     row.hidden=!show;
+     row.nextElementSibling.hidden=!show||row.querySelector('button').getAttribute('aria-expanded')!=='true';
+     if(show) visible++;
+   }
+   count+=visible;
+   panel.hidden=!visible;
+ }
+ $('#shown').textContent=count+' of 66 cases';
+ $('#empty').hidden=count>0;
+}
+for(const btn of all('[data-tab]'))btn.addEventListener('click',()=>{
+ suite=btn.dataset.tab;
+ all('[data-tab]').forEach(t=>{t.classList.toggle('selected',t===btn);t.setAttribute('aria-pressed',String(t===btn))});
+ render();
+});
+$('#filter').addEventListener('input',render);
+for(const btn of all('.case button'))btn.addEventListener('click',()=>{
+ const was=btn.getAttribute('aria-expanded')==='true';
+ btn.setAttribute('aria-expanded',String(!was));
+ document.getElementById(btn.getAttribute('aria-controls')).hidden=was;
+});
+$('#download').addEventListener('click',()=>{
+ const blob=new Blob([document.getElementById('observations').textContent.trim()+'\n'],{type:'text/csv;charset=utf-8'});
+ const url=URL.createObjectURL(blob),a=document.createElement('a');
+ a.href=url;a.download='DBreeze_1.149_vs_Rust.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+});
+render();
+</script></body></html>

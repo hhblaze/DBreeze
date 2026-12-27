@@ -735,25 +735,37 @@ internal static class StorageRegressionTests
             "DBreeze.Storage.CommittedMappedReadBudgetRegistry", throwOnError: true);
         Type budgetType = registry.GetNestedType("Budget", BindingFlags.NonPublic);
         object budget = Activator.CreateInstance(budgetType, nonPublic: true);
-        MethodInfo tryReserve = budgetType.GetMethod("TryReserve", BindingFlags.Instance | BindingFlags.NonPublic);
-        MethodInfo release = budgetType.GetMethod("Release", BindingFlags.Instance | BindingFlags.NonPublic);
-        long tableLimit = (long)registry.GetField("TableLimitBytes",
-            BindingFlags.Static | BindingFlags.NonPublic).GetRawConstantValue();
-        bool Reserve(long bytes) => (bool)tryReserve.Invoke(budget, new object[] { bytes });
-        void Release(long bytes) => release.Invoke(budget, new object[] { bytes });
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var reserve = budgetType.GetMethod("Reserve", flags).CreateDelegate<Func<long, long>>(budget);
+        var release = budgetType.GetMethod("Release", flags).CreateDelegate<Action<long>>(budget);
+        const long GiB = 1L << 30;
+        const long cap = 256 * GiB;
+        Assert(reserve(0) == 0 && reserve(-1) == 0, "Invalid reservation.");
+        foreach (long length in new[] { 64 * GiB - 1, 64 * GiB, 64 * GiB + 1, 100 * GiB, cap })
+        {
+            Assert(reserve(length) == length, $"Unexpected limit at {length} bytes.");
+            release(length);
+        }
+        Assert(reserve(200 * GiB) == 200 * GiB, "Large table was denied.");
+        Assert(reserve(100 * GiB) == 56 * GiB, "A partial grant must use the remaining budget.");
+        Assert(reserve(1) == 0, "Configuration exceeded 256 GiB.");
 
-        Assert(!Reserve(tableLimit + 1),
-            "Committed mapping accepted a table larger than the 64 GiB limit.");
-        for (int index = 0; index < 4; index++)
-            Assert(Reserve(tableLimit),
-                $"Committed mapping rejected configuration reservation {index + 1}/4.");
-        Assert(!Reserve(1),
-            "Committed mapping exceeded the 256 GiB configuration limit.");
-        for (int index = 0; index < 4; index++)
-            Release(tableLimit);
-        Assert(Reserve(4096),
-            "Committed mapping budget did not release a disposed reservation.");
-        Release(4096);
+        object other = Activator.CreateInstance(budgetType, nonPublic: true);
+        var reserveOther = budgetType.GetMethod("Reserve", flags).CreateDelegate<Func<long, long>>(other);
+        var releaseOther = budgetType.GetMethod("Release", flags).CreateDelegate<Action<long>>(other);
+        Assert(reserveOther(500 * GiB) == cap, "Independent configuration could not reserve its own prefix.");
+        releaseOther(cap);
+        release(200 * GiB);
+        Assert(reserve(long.MaxValue) == 200 * GiB, "Returned space was not reusable.");
+        release(200 * GiB);
+        release(56 * GiB);
+
+        var grants = new long[32];
+        Parallel.For(0, grants.Length, i => grants[i] = reserve(37 * GiB));
+        Assert(grants.Sum() == cap && reserve(1) == 0, "Concurrent configuration grants exceeded the limit.");
+        Parallel.ForEach(grants, g => release(g));
+        Assert(reserve(cap + 1) == cap, "Concurrent release lost capacity.");
+        release(cap);
     }
 
     public static void BackupRestoreStreamsAndRejectsTruncation()

@@ -111,6 +111,7 @@ namespace DBreeze.Transactions
             }
 
             ReadLifetime.Invalidate();
+            tsh?.ClearQueryBlock();
             Exception firstException = null;
 
             try
@@ -622,6 +623,7 @@ namespace DBreeze.Transactions
         {
             // The roots were restored. Neither pending work nor cached graph
             // objects (including entry points) belong to the restored tables.
+            tsh?.ClearQueryBlock();
             tsh = null;
 #if NET6FUNC || NET472
             _vectorTransactionHandler = null;

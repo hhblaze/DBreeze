@@ -19,9 +19,13 @@ internal static class WabiFrameTests
             foreach (string kind in new[] { "empty", "header", "tail", "gzip" })
                 Valid(db, kind, encrypted);
 
+            QueryBlockLifetime(db, encrypted, 128);
+            QueryBlockLifetime(db, encrypted, 100000);
             Deferred(path, encrypted);
             using (var disk = Open(path, encrypted, Mode.DISK))
             {
+                QueryBlockLifetime(disk, encrypted, 128);
+                QueryBlockLifetime(disk, encrypted, 100000);
                 Invalid(disk, "truncated", encrypted);
                 Valid(disk, "gzip", encrypted);
             }
@@ -124,6 +128,72 @@ internal static class WabiFrameTests
         tx.TextInsert("usable", [1], "", "fresh");
         tx.Commit();
         Assert(Hits(tx, "usable", false, "fresh") == "1");
+    }
+
+    private static void QueryBlockLifetime(DBreezeEngine db, bool encrypted, int capacity)
+    {
+        string table = "cache-" + capacity;
+        byte[] key = encrypted ? new WabiStreamCrypto(new byte[16], new byte[16]).TextEncrypt("red") : "red"u8.ToArray();
+        uint block;
+        using (var seed = db.GetTransaction())
+        {
+            seed.TextInsert(table, [1], "", "red blue");
+            seed.TextInsert(table, [2], "", "blue");
+            seed.Commit();
+            var link = seed.SelectTable<byte>(table, 20, 0).Select<byte[], byte[]>(key).Value;
+            block = BinaryPrimitives.ReadUInt32BigEndian(link);
+            Assert(BinaryPrimitives.ReadUInt32BigEndian(link.AsSpan(4)) == 1);
+        }
+
+        byte[] Frame(byte mask)
+        {
+            var bytes = new byte[capacity];
+            byte[] zipped = Compression.GZip_Compress([1, 3, 1, 0, mask]);
+            BinaryPrimitives.WriteInt32BigEndian(bytes, zipped.Length ^ int.MinValue);
+            zipped.CopyTo(bytes, 4);
+            return bytes;
+        }
+        void Replace(byte[] contents, bool commit = true)
+        {
+            Task.Run(() =>
+            {
+                using var writer = db.GetTransaction();
+                writer.InsertTable<byte>(table, 10, 0).Insert(block, contents);
+                if (commit) writer.Commit(); else writer.Rollback();
+            }).GetAwaiter().GetResult();
+        }
+        static object Cache(Transaction tx)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            object handler = typeof(Transaction).GetField("tsh", flags).GetValue(tx);
+            return handler?.GetType().GetField("_queryBlock", flags).GetValue(handler);
+        }
+
+        byte[] initial = Frame(2), next = Frame(4);
+        Assert(initial.AsSpan(0, 4).SequenceEqual(next.AsSpan(0, 4)));
+        Replace(initial);
+        using var tx = db.GetTransaction();
+        Assert(Hits(tx, table) == "1");
+        object cached = Cache(tx);
+        Assert(cached != null && Hits(tx, table) == "1" && ReferenceEquals(cached, Cache(tx)));
+        Replace(next, false);
+        Assert(Hits(tx, table) == "1");
+        Replace(next);
+        Assert(Hits(tx, table) == "2" && !ReferenceEquals(cached, Cache(tx)));
+        Assert(Hits(tx, table, false, "blue") == "2,1");
+        Assert(Hits(tx, table) == "2");
+        byte[] invalid = (byte[])next.Clone();
+        BinaryPrimitives.WriteInt32BigEndian(invalid, capacity ^ int.MinValue);
+        Replace(invalid);
+        Expect<InvalidDataException>(() => Hits(tx, table));
+        Replace(initial);
+        Assert(Hits(tx, table) == "1");
+        tx.Commit();
+        Assert(Cache(tx) == null && Hits(tx, table) == "1");
+        tx.Rollback();
+        Assert(Cache(tx) == null && Hits(tx, table) == "1");
+        tx.Dispose();
+        Assert(Cache(tx) == null);
     }
 
     private static void Deferred(string path, bool encrypted)

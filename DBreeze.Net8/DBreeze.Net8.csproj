@@ -4,9 +4,9 @@
   <PropertyGroup>
     <DBreezeTargetFramework Condition="'$(DBreezeTargetFramework)' == ''">net8.0</DBreezeTargetFramework>
     <TargetFramework>$(DBreezeTargetFramework)</TargetFramework>
-    <Version>1.148.2026.1225</Version>
-    <FileVersion>1.148.2026.1225</FileVersion>
-    <AssemblyVersion>1.148.2026.1225</AssemblyVersion>
+    <Version>1.149.2026.1227</Version>
+    <FileVersion>1.149.2026.1227</FileVersion>
+    <AssemblyVersion>1.149.2026.1227</AssemblyVersion>
   </PropertyGroup>
 
   <Import Project="DBreeze.Modern.props" />

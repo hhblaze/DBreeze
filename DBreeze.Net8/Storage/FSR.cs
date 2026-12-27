@@ -73,6 +73,9 @@ namespace DBreeze.Storage
         int _sharedReadBufferLength;
         long _sharedReadBufferMutationVersion;
         bool _sharedReadBufferIsBackward;
+        readonly bool _allowScanMapping;
+        bool _lastJumpBackwards;
+        int _scatterScore;
         static long _nextInstanceId;
         readonly long _instanceId = Interlocked.Increment(ref _nextInstanceId);
         long _mutationVersion = 1;
@@ -88,6 +91,9 @@ namespace DBreeze.Storage
         long _committedMappedReservation;
         long _committedMappingAttemptVersion = -1;
         bool _committedMappingDisabledForTesting;
+        bool _waitingForViewBudget;
+        const int LargeViewWarmupProbes = 256;
+        int _largeReadWarmup;
 
         [ThreadStatic]
         static ReadPageCache _threadReadPageCache;
@@ -174,10 +180,92 @@ namespace DBreeze.Storage
         }
 
         private StorageLockScope AcquireReadLock() => new StorageLockScope(lock_fs, null, false);
-        private StorageLockScope AcquireWriteLock()
+        // Only a short mapped copy may hold one of these gates. A writer
+        // withdraws the published array and drains readers before touching
+        // storage. No user callbacks, trie traversal or storage lock acquisition
+        // may happen under a gate.
+        private object[] _pointGates;
+        private object[] _publishedPointGates;
+
+        private void PublishPointGates()
+        {
+            if (_pointGates == null)
+            {
+                var gates = new object[16];
+                for (int i = 0; i < gates.Length; i++)
+                    gates[i] = new object();
+                _pointGates = gates;
+            }
+            Volatile.Write(ref _publishedPointGates, _pointGates);
+        }
+
+        private void DrainPointGates()
+        {
+            var gates = Interlocked.Exchange(ref _publishedPointGates, null);
+            if (gates == null) return;
+            try
+            {
+                foreach (object gate in gates)
+                    lock (gate) { }
+            }
+            catch
+            {
+                // A failed admission (e.g. Thread.Interrupt) has not changed
+                // storage. The next writer must still drain the same readers.
+                Volatile.Write(ref _publishedPointGates, gates);
+                throw;
+            }
+        }
+
+        private bool TryPointCopy(long offset, scoped Span<byte> destination, out long epoch)
+        {
+            epoch = 0;
+            var gates = Volatile.Read(ref _publishedPointGates);
+            if (gates == null) return false;
+            lock (gates[Environment.CurrentManagedThreadId & (gates.Length - 1)])
+            {
+                if (gates != Volatile.Read(ref _publishedPointGates) ||
+                    offset < 0 || offset > _committedMappedLength - destination.Length ||
+                    offset > eofData - destination.Length || TransactionalCommitIsStarted || _rollbackCache.Count != 0)
+                    return false;
+                ReadCommittedMappedCore(offset, destination);
+                epoch = CommittedReadEpoch;
+                return true;
+            }
+        }
+
+        private bool TryPointValue(DBreeze.LianaTrie.LTrieRow row, out byte[] value)
+        {
+            value = null;
+            var gates = Volatile.Read(ref _publishedPointGates);
+            if (gates == null || row.ValueFullLength > 4096) return false;
+            lock (gates[Environment.CurrentManagedThreadId & (gates.Length - 1)])
+            {
+                if (gates != Volatile.Read(ref _publishedPointGates) ||
+                    TransactionalCommitIsStarted || _rollbackCache.Count != 0 ||
+                    CommittedValueRead.NeedsRefresh(row, CommittedReadEpoch))
+                    return false;
+                row.EnsureStorageIncarnation(StorageFixTime);
+                if (!CommittedValueRead.Range(row, true, 0, 0, out long offset, out int count, out value))
+                    return true;
+                if (offset < 0 || offset > _committedMappedLength - count || offset > eofData - count)
+                    return false;
+                value = GC.AllocateUninitializedArray<byte>(count);
+                ReadCommittedMappedCore(offset, value);
+                return true;
+            }
+        }
+
+        private StorageLockScope AcquireWriteLock(bool mapping = false)
         {
             DurabilityTestHooks.Hit("storage.write-admission");
-            return new StorageLockScope(lock_fs, _sharedReadLane, true);
+            var scope = new StorageLockScope(lock_fs, _sharedReadLane, true);
+            if (!mapping && Volatile.Read(ref _publishedPointGates) != null)
+            {
+                try { DrainPointGates(); }
+                catch { scope.Dispose(); throw; }
+            }
+            return scope;
         }
 
         internal enum RollbackCleanup { Recreate, PreserveIdentity, Standalone }
@@ -216,6 +304,7 @@ namespace DBreeze.Storage
 
             _backupIsActive = this._configuration.Backup.IsActive;
             _countPendingSegments = userTable && !_backupIsActive;
+            _allowScanMapping = userTable && Environment.Is64BitProcess;
 
             // Only backup records identify a file by its numeric id.
             if (_backupIsActive)
@@ -827,52 +916,73 @@ namespace DBreeze.Storage
         {
             DisposeCommittedMappedView();
             _committedMappingAttemptVersion = -1;
+            // Opening the OS mapping can dominate an occasional point lookup
+            // after Commit. Let sustained reads amortize the setup cost.
+            Volatile.Write(ref _largeReadWarmup, _allowScanMapping && eofData > ViewSize ? LargeViewWarmupProbes : 0);
         }
 
         private void EnsureCommittedMappedView()
         {
             long mutationVersion = Volatile.Read(ref _mutationVersion);
             if (_committedMappedView != null ||
-                Volatile.Read(ref _committedMappingAttemptVersion) == mutationVersion)
+                (Volatile.Read(ref _committedMappingAttemptVersion) == mutationVersion &&
+                    (!_waitingForViewBudget || !_mappedReadBudget.HasSpace)))
                 return;
 
-            using (AcquireWriteLock())
+            if (Volatile.Read(ref _largeReadWarmup) > 0)
+            {
+                Interlocked.Decrement(ref _largeReadWarmup);
+                return;
+            }
+
+            using (AcquireWriteLock(mapping: true))
             {
                 mutationVersion = _mutationVersion;
                 if (_committedMappedView != null ||
-                    _committedMappingAttemptVersion == mutationVersion)
+                    (_committedMappingAttemptVersion == mutationVersion &&
+                        (!_waitingForViewBudget || !_mappedReadBudget.HasSpace)))
                     return;
 
                 // Do not recreate a view after every write-only commit. The first committed
-                // point read creates it; failed/unsupported attempts are retried only after the
-                // next mutation invalidates this version.
+                // point read or scattered scan creates it. A full shared budget
+                // can recover without a write when another table closes.
+                _waitingForViewBudget = false;
                 _committedMappingAttemptVersion = mutationVersion;
 
                 long length = eofData;
                 if (_committedMappingDisabledForTesting || !Environment.Is64BitProcess ||
                     _fsData == null || length <= 0 || _rollbackCache.Count != 0 ||
-                    TransactionalCommitIsStarted || !_mappedReadBudget.TryReserve(length))
+                    TransactionalCommitIsStarted)
                     return;
 
+                // All mapped paths check the end of the actual view. With a
+                // partial grant the rest stays on the regular buffered path.
+                length = _mappedReadBudget.Reserve(length);
+                if (length == 0)
+                {
+                    _waitingForViewBudget = true;
+                    return;
+                }
                 _committedMappedReservation = length;
                 try
                 {
                     _committedMappedFile = MemoryMappedFile.CreateFromFile(_fsData, null, 0,
                         MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: true);
-                    _committedMappedView = _committedMappedFile.CreateViewAccessor(0, length,
-                        MemoryMappedFileAccess.Read);
+                    if (length > ViewSize)
+                        _additionalViews = new MemoryMappedViewAccessor[(length - 1) / ViewSize];
+                    _committedMappedView = CreateReadView(0, Math.Min(length, ViewSize));
                     _committedMappedLength = length;
                     WritePathDiagnostics.MappingCreated();
+                    if (_allowScanMapping) PublishPointGates();
                 }
-                catch (Exception exception) when (exception is IOException ||
-                    exception is UnauthorizedAccessException ||
-                    exception is PlatformNotSupportedException ||
-                    exception is NotSupportedException ||
-                    exception is ArgumentException ||
-                    exception is OutOfMemoryException)
+                catch (Exception exception) when (MappingUnavailable(exception))
                 {
                     CommittedReadDiagnostics.MappedCreateFailure();
-                    DisposeCommittedMappedView();
+                }
+                finally
+                {
+                    if (_committedMappedView == null)
+                        DisposeCommittedMappedView();
                 }
             }
         }
@@ -880,7 +990,13 @@ namespace DBreeze.Storage
         private void DisposeCommittedMappedView()
         {
             bool hadMapping = _committedMappedView != null || _committedMappedFile != null;
-            _committedMappedView?.Dispose();
+            if (_additionalViews != null)
+            {
+                foreach (var view in _additionalViews) ReleaseReadView(view);
+                _additionalViews = null;
+                _additionalViewFailed = false;
+            }
+            ReleaseReadView(_committedMappedView);
             _committedMappedView = null;
             _committedMappedFile?.Dispose();
             _committedMappedFile = null;
@@ -896,8 +1012,11 @@ namespace DBreeze.Storage
 
         private void DisableCommittedMappingForTesting()
         {
-            _committedMappingDisabledForTesting = true;
-            InvalidateCommittedMappedView();
+            using (AcquireWriteLock())
+            {
+                _committedMappingDisabledForTesting = true;
+                InvalidateCommittedMappedView();
+            }
         }
 
         private bool TryReadCommittedMapped(long offset, int count, out byte[] result)
@@ -967,10 +1086,92 @@ namespace DBreeze.Storage
             }
         }
 
+        // Reserve a contiguous prefix once. Back it with aligned read-only
+        // views on demand so the OS need not provision one enormous accessor
+        // just to read a few keys. A record may span several views.
+        private const int ViewSize = 1 << 30;
+        private MemoryMappedViewAccessor[] _additionalViews;
+        private bool _additionalViewFailed;
+
+        private static bool MappingUnavailable(Exception exception) =>
+            exception is IOException || exception is UnauthorizedAccessException ||
+            exception is PlatformNotSupportedException || exception is NotSupportedException ||
+            exception is ArgumentException || exception is OutOfMemoryException;
+
+        private MemoryMappedViewAccessor CreateReadView(long start, long length)
+        {
+            var view = _committedMappedFile.CreateViewAccessor(start, length, MemoryMappedFileAccess.Read);
+            CommittedReadDiagnostics.ChangeMappedVirtualBytes(view.Capacity);
+            return view;
+        }
+
+        private static void ReleaseReadView(MemoryMappedViewAccessor view)
+        {
+            if (view == null) return;
+            CommittedReadDiagnostics.ChangeMappedVirtualBytes(-view.Capacity);
+            view.Dispose();
+        }
+
+        // All callers already exclude writes, disposal and mapping replacement.
+        // Never acquire storage locks or invoke callbacks inside the array lock.
+        private MemoryMappedViewAccessor GetAdditionalView(int index)
+        {
+            var views = _additionalViews;
+            var view = Volatile.Read(ref views[index]);
+            if (view != null || Volatile.Read(ref _additionalViewFailed)) return view;
+            lock (views)
+            {
+                view = views[index];
+                if (view != null || _additionalViewFailed) return view;
+                long start = (long)(index + 1) * ViewSize;
+                try
+                {
+                    view = CreateReadView(start, Math.Min(ViewSize, _committedMappedLength - start));
+                    Volatile.Write(ref views[index], view);
+                    return view;
+                }
+                catch (Exception exception) when (MappingUnavailable(exception))
+                {
+                    // Keep the usable views. Retry unavailable regions after
+                    // the next mapping invalidation, not on every row.
+                    Volatile.Write(ref _additionalViewFailed, true);
+                    CommittedReadDiagnostics.MappedCreateFailure();
+                    return null;
+                }
+            }
+        }
+
         private void ReadCommittedMappedCore(long offset, scoped Span<byte> destination)
         {
-            ulong viewOffset = checked((ulong)(_committedMappedView.PointerOffset + offset));
-            _committedMappedView.SafeMemoryMappedViewHandle.ReadSpan(viewOffset, destination);
+            if (offset <= ViewSize - destination.Length)
+            {
+                CopyFromView(_committedMappedView, offset, destination);
+                return;
+            }
+
+            while (!destination.IsEmpty)
+            {
+                int region = (int)(offset / ViewSize);
+                int local = (int)(offset % ViewSize);
+                int count = Math.Min(destination.Length, ViewSize - local);
+                var view = region == 0 ? _committedMappedView : GetAdditionalView(region - 1);
+                var part = destination.Slice(0, count);
+                if (view != null)
+                    CopyFromView(view, local, part);
+                else
+                {
+                    CommittedReadDiagnostics.MappedFallback();
+                    ReadExactlyAt(_fsData, part, offset);
+                }
+                destination = destination.Slice(count);
+                offset += count;
+            }
+        }
+
+        private static void CopyFromView(MemoryMappedViewAccessor view, long offset, scoped Span<byte> destination)
+        {
+            ulong viewOffset = checked((ulong)(view.PointerOffset + offset));
+            view.SafeMemoryMappedViewHandle.ReadSpan(viewOffset, destination);
             CommittedReadDiagnostics.MappedRead(destination.Length);
         }
 
@@ -1005,6 +1206,8 @@ namespace DBreeze.Storage
             _sharedReadBufferLength = 0;
             _sharedReadBufferMutationVersion = 0;
             _sharedReadBufferIsBackward = false;
+            _scatterScore = 0;
+            _lastJumpBackwards = false;
         }
 
         private static void ReadExactlyAt(FileStream stream, byte[] buffer, int bufferOffset, int count, long fileOffset)
@@ -1573,7 +1776,8 @@ namespace DBreeze.Storage
             if (destination.IsEmpty)
                 return true;
 
-            if (point && TryReadCommittedMapped(offset, destination, out epoch))
+            if (point && (TryPointCopy(offset, destination, out epoch) ||
+                TryReadCommittedMapped(offset, destination, out epoch)))
                 return true;
 
             if (Monitor.TryEnter(_sharedReadLane))
@@ -1691,6 +1895,8 @@ namespace DBreeze.Storage
 
         internal byte[] ReadCommittedValue(DBreeze.LianaTrie.LTrieRow row, bool point, bool full, uint start, uint length)
         {
+            if (point && full && TryPointValue(row, out byte[] direct))
+                return direct;
             int hint = row.ValueFullLength <= Int32.MaxValue
                 ? (int)(full ? row.ValueFullLength : Math.Min(length, row.ValueFullLength)) : 111;
             EnterRecordRead(point, hint, out bool shared, out bool mapped);
@@ -1902,16 +2108,39 @@ namespace DBreeze.Storage
                 bool continuesForwardRead = !continuesBackward && hasCurrentWindow &&
                     offset >= previousBufferEnd - result.Length &&
                     offset <= previousBufferEnd + SharedReadBufferSize;
+                // After a full window and another adjacent request in the same
+                // direction, amortize the file read over a larger span. Keep
+                // the small allocation on short reads and scattered probes.
+                int window = SharedReadBufferSize;
+                if (_allowScanMapping && (continuesBackward || continuesForwardRead) &&
+                    continuesBackward == _sharedReadBufferIsBackward &&
+                    _sharedReadBufferLength >= SharedReadBufferSize &&
+                    visibleLength >= ReadPageSize * 2 && _rollbackCache.Count == 0 && !TransactionalCommitIsStarted)
+                {
+                    window = ReadPageSize;
+                    if (_sharedReadBuffer.Length < window)
+                        _sharedReadBuffer = GC.AllocateUninitializedArray<byte>(window);
+                }
                 int readAheadLength = continuesBackward || continuesForwardRead
-                    ? SharedReadBufferSize
+                    ? window
                     : Math.Max(result.Length, SingleReaderReadAheadSize);
                 long bufferOffset = continuesBackwardTail
-                    ? Math.Max(0, requestEnd - SharedReadBufferSize)
+                    ? Math.Max(0, requestEnd - window)
                     : continuesBackwardRead
-                        ? Math.Max(0, offset - (SharedReadBufferSize - result.Length))
+                        ? Math.Max(0, offset - (window - result.Length))
                         : offset;
                 int bufferLength = (int)Math.Min(readAheadLength, visibleLength - bufferOffset);
-                ReadExactlySequential(_fsData, _sharedReadBuffer, 0, bufferLength, bufferOffset);
+                bool tail = recordContinuation && recordOffset >= previousBufferOffset && recordOffset < previousBufferEnd;
+                // A failed refill must not publish the previous window over a new buffer.
+                _sharedReadBufferLength = 0;
+                int filled = hasCurrentWindow
+                    ? FillScatteredWindow(bufferOffset, bufferLength, result.Length,
+                        continuesBackward || (continuesForwardRead && !tail), tail)
+                    : 0;
+                if (filled != 0)
+                    bufferLength = filled;
+                else
+                    ReadExactlySequential(_fsData, _sharedReadBuffer, 0, bufferLength, bufferOffset);
                 _sharedReadBufferOffset = bufferOffset;
                 _sharedReadBufferLength = bufferLength;
                 _sharedReadBufferMutationVersion = _mutationVersion;
@@ -1919,6 +2148,46 @@ namespace DBreeze.Storage
                 relativeOffset = offset - bufferOffset;
             }
             new ReadOnlySpan<byte>(_sharedReadBuffer, (int)relativeOffset, result.Length).CopyTo(result);
+        }
+
+        // Called only on a shared-window miss. The shared lane excludes writers
+        // and view disposal. The hint contains no data or references to a reader.
+        private int FillScatteredWindow(long offset, int available, int requested, bool nearby, bool tail)
+        {
+            if (!_allowScanMapping || _rollbackCache.Count != 0 || TransactionalCommitIsStarted)
+                return 0;
+
+            // Prefer the normal 8 KiB window for adjacent records in either
+            // direction. A continuation of the current record is not a new jump.
+            if (nearby)
+            {
+                _scatterScore = Math.Max(0, _scatterScore - 4);
+                return 0;
+            }
+
+            // Require at least eight reversals between distant windows.
+            // A monotone run of large records cannot trigger a mapping.
+            const int threshold = 16;
+            if (!tail)
+            {
+                bool backwards = offset < _sharedReadBufferOffset;
+                _scatterScore = backwards != _lastJumpBackwards
+                    ? Math.Min(threshold + 12, _scatterScore + 2)
+                    : Math.Max(0, _scatterScore - 1);
+                _lastJumpBackwards = backwards;
+            }
+            if (_scatterScore < threshold)
+                return 0;
+
+            // The outer writer gate is reentrant. Use the same view, budget
+            // and fallback policy as point reads. A compact window often
+            // covers both the header probe and the following value read.
+            EnsureCommittedMappedView();
+            int count = Math.Min(available, Math.Max(requested, 320));
+            if (_committedMappedView == null || offset > _committedMappedLength - count)
+                return 0;
+            ReadCommittedMappedCore(offset, _sharedReadBuffer.AsSpan(0, count));
+            return count;
         }
 
         private bool TryReadCommittedPage(long offset, Span<byte> result, long visibleLength)

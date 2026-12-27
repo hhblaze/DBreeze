@@ -365,8 +365,7 @@ namespace DBreeze.TextSearch
                 {
                     currentBlockId = wrd.Value.BlockId;
 #if DBREEZE_WABI_QUERY
-                    block ??= new Dictionary<uint, byte[]>();
-                    TextSearchHandler.LoadBlock(this.tbBlocks, currentBlockId, null, block, out _);
+                    block = TextSearchHandler.ReadQueryBlock(_tran, _tableName, tbBlocks, currentBlockId, Encryption);
                 }
 
                 wrd.Value.wahArray = TextSearchHandler.ReadBitmap(block, wrd.Value).GetUncompressedByteArray();

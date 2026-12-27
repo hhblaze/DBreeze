@@ -65,7 +65,6 @@ namespace DBreeze.Storage
 
     internal static class CommittedMappedReadBudgetRegistry
     {
-        internal const long TableLimitBytes = 64L * 1024 * 1024 * 1024;
         internal const long ConfigurationLimitBytes = 256L * 1024 * 1024 * 1024;
 
         private static readonly ConditionalWeakTable<DBreezeConfiguration, Budget> Budgets =
@@ -74,23 +73,80 @@ namespace DBreeze.Storage
         internal static Budget Get(DBreezeConfiguration configuration) =>
             Budgets.GetValue(configuration, static _ => new Budget());
 
+        // A shared cap across configurations is opt-in. Absent or invalid
+        // settings leave only the independent per-configuration budget.
+        private static readonly ViewBudget Shared = ConfiguredBudget();
+
+        private static ViewBudget ConfiguredBudget()
+        {
+            object setting = AppContext.GetData("DBreeze.MappedReadBudgetBytes");
+            if (setting is long number && number >= 0)
+                return new ViewBudget(number);
+            if (setting is int small && small >= 0)
+                return new ViewBudget(small);
+            if (setting is string text && long.TryParse(text,
+                System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture,
+                out long bytes) && bytes >= 0)
+                return new ViewBudget(bytes);
+            return null;
+        }
+
+        // Charge whole pages at view creation. Clamp before rounding.
+        internal sealed class ViewBudget
+        {
+            private readonly long _limit;
+            private long _used;
+            private static readonly int PageSize = Environment.SystemPageSize;
+
+            internal ViewBudget(long bytes)
+            {
+                _limit = bytes - bytes % PageSize;
+            }
+
+            private static long Rounded(long size) => ((size + PageSize - 1) / PageSize) * PageSize;
+
+            internal bool HasSpace => Volatile.Read(ref _used) < _limit;
+
+            internal long Reserve(long length)
+            {
+                if (length <= 0)
+                    return 0;
+
+                long used = Volatile.Read(ref _used);
+                while (used < _limit)
+                {
+                    long grant = Math.Min(length, _limit - used);
+                    long observed = Interlocked.CompareExchange(ref _used, used + Rounded(grant), used);
+                    if (observed == used)
+                        return grant;
+                    used = observed;
+                }
+                return 0;
+            }
+
+            internal void Release(long length) => Interlocked.Add(ref _used, -Rounded(length));
+        }
+
         internal sealed class Budget
         {
             private readonly object _sync = new object();
             private long _reservedBytes;
 
-            internal bool TryReserve(long bytes)
-            {
-                if (bytes <= 0 || bytes > TableLimitBytes)
-                    return false;
+            internal bool HasSpace => Volatile.Read(ref _reservedBytes) < ConfigurationLimitBytes &&
+                (Shared == null || Shared.HasSpace);
 
+            // Reserve the largest prefix that fits both limits. The shared
+            // counter is charged only for bytes the configuration can accept.
+            internal long Reserve(long length)
+            {
+                if (length <= 0) return 0;
                 lock (_sync)
                 {
-                    if (_reservedBytes > ConfigurationLimitBytes - bytes)
-                        return false;
-                    _reservedBytes += bytes;
-                    CommittedReadDiagnostics.ChangeMappedVirtualBytes(bytes);
-                    return true;
+                    long grant = Math.Min(length, ConfigurationLimitBytes - _reservedBytes);
+                    if (Shared != null) grant = Shared.Reserve(grant);
+                    if (grant == 0) return 0;
+                    _reservedBytes += grant;
+                    return grant;
                 }
             }
 
@@ -101,7 +157,7 @@ namespace DBreeze.Storage
                 lock (_sync)
                 {
                     _reservedBytes -= bytes;
-                    CommittedReadDiagnostics.ChangeMappedVirtualBytes(-bytes);
+                    Shared?.Release(bytes);
                 }
             }
         }

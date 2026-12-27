@@ -1409,6 +1409,37 @@ namespace DBreeze.LianaTrie
             return false;
         }
 
+        // A writer inserting increasing Int32 keys usually has the rightmost
+        // path loaded. Prove it at every level, including the final leaf.
+        // Never infer the maximum from the previous insert or the row count.
+        internal bool TryGetRightmostInt32Key(out byte[] key)
+        {
+            key = null;
+            if (_branches != null || _generationMap.Count() != sizeof(int))
+                return false;
+
+            for (int depth = 0; depth < sizeof(int) - 1; depth++)
+            {
+                var kid = _generationMap[depth].KidsInNode.GetMaxKid();
+                if (!kid.Exists || kid.ValueKid || !kid.LinkToNode ||
+                    kid.Val != _generationMap[depth + 1].Value)
+                    return false;
+            }
+
+            var leaf = _generationMap[sizeof(int) - 1].KidsInNode.GetMaxKid();
+            if (!leaf.Exists || leaf.ValueKid || leaf.LinkToNode)
+                return false;
+
+            // A compressed leaf can have a longer key. Read the stored bytes
+            // through the writer's layer, including its uncommitted changes.
+            byte[] stored = Tree.Cache.ReadKey(false, leaf.Ptr);
+            if (stored == null || stored.Length != sizeof(int))
+                return false;
+
+            key = stored;
+            return true;
+        }
+
         // Use the same first node as a point lookup on this root. Readers with a
         // committed cache never consult the writer's mutable generation map.
         internal readonly struct RootChildren

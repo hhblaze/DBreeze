@@ -1184,6 +1184,11 @@ namespace DBreeze.LianaTrie
                 out valueStartPtr, out valueLength, out key, out val);
         }
 
+        // A per-thread size hint only. The record header is still validated
+        // on every probe and the hint cannot retain a table or a value.
+        [ThreadStatic]
+        private static bool _widePointProbe;
+
         private void ReadKeyValueCore(bool useCache, byte[] pointer, bool preferCommittedPointRead,
             out long valueStartPtr, out uint valueLength, out byte[] key, out byte[] val)
         {
@@ -1192,13 +1197,26 @@ namespace DBreeze.LianaTrie
                 ReadUncommittedKeyValue(pointer, out valueStartPtr, out valueLength, out key, out val);
                 return;
             }
-            const int initialRead = 111;
+            // Eager disk lookups commonly fit the key and payload in one
+            // probe. Keep the exact short-key probe for lazy Select/Exists.
+            int initialRead = preferCommittedPointRead && _widePointProbe ? 288 : 111;
             long record = checked((long)pointer.DynamicLength_To_UInt64_BigEndian());
             long probeEpoch = 0;
             Span<byte> probe = stackalloc byte[initialRead];
             ReadOnlySpan<byte> data = probe;
             byte[] allocatedData = null;
             StorageLayer storage = Trie.Storage as StorageLayer;
+            // Committed nested links address bytes in the master's file. Use
+            // the owner's span after the nested root resolves the link.
+            // Only point reads request the mapped fast path. Iterators keep read-ahead.
+            if (storage == null && Trie.Storage is NestedTableStorage nested)
+            {
+                IStorage owner = nested.MasterStorage;
+                while (owner is NestedTableStorage parent)
+                    owner = parent.MasterStorage;
+                if (owner is StorageLayer { IsLocalDisk: true } disk)
+                    storage = disk;
+            }
             if (!(storage != null && storage.TryTableReadCommittedInto(record, probe, out probeEpoch, preferCommittedPointRead)))
             {
                 allocatedData = preferCommittedPointRead && storage != null
@@ -1208,6 +1226,8 @@ namespace DBreeze.LianaTrie
             }
             var header = new ValueRecordHeader(data);
             DurabilityTestHooks.Hit("read.eager-probe");
+            if (preferCommittedPointRead)
+                _widePointProbe = header.RecordSize is > 111 and <= 288 && storage is { IsLocalDisk: true };
 
             // A complete single probe is already atomic. Keep allocation and key/
             // value conversion outside storage admission, as in the original path.
