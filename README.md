@@ -38,7 +38,7 @@ Its homepage is http://dbreeze.tiesky.com or https://github.com/hhblaze/DBreeze
 - <a href='https://github.com/hhblaze/DBreeze/raw/master/Documentation/_DBreeze.Documentation.actual.pdf' target="_blank">Documentation (PDF, actual)</a>
 - <a href='https://docs.google.com/document/pub?id=1IFkXoX3Tc2zHNAQN9EmGSXZGbQabMrWmpmVxFsLxLsw' target="_blank">Documentation (HTML, actual)</a>
 - <a href = 'https://github.com/hhblaze/DBreeze/blob/master/Documentation/LLM/DBreeze_skill.md'  target='_blank'>DBreeze_skill.md (LLM Agents Documentation, markdown, actual)</a> 
-- <a href='https://github.com/hhblaze/DBreezeRust/blob/main/_docs/benchmarks/windows-dbreeze-rust-1.149.md' target="_blank">Benchmark DBreeze .NET 1.149 vs. SQLite 3.55 vs DBreeze Rust 0.117</a>
+- <a href='https://github.com/hhblaze/DBreezeRust/blob/main/_docs/benchmarks/windows-dbreeze-rust-0.117.0-vs-sqlite-3.55.0.md' target="_blank">Benchmark DBreeze .NET 1.149 vs. SQLite 3.55 vs DBreeze Rust 0.117</a>
 - <a href='https://docs.google.com/document/pub?id=1r1l940w4Z5p_6ntEkMTkjCWwbOQtJNr40Pq8wqI6g4o' target="_blank">Release notes</a>
 - <a href='https://docs.google.com/document/pub?id=188hY76go8bB2tSyQYoN0NMIJbMEuCOxYXNKZs_sEcpo' target="_blank">DBreeze tuning advices</a>
 - <a href='https://github.com/hhblaze/DBreeze/issues?utf8=%E2%9C%93&q=label%3Aquestion%20' target="_blank">Discussion on the forum </a>
