@@ -38,7 +38,7 @@ Its homepage is http://dbreeze.tiesky.com or https://github.com/hhblaze/DBreeze
 - <a href = 'https://github.com/hhblaze/DBreeze/wiki/Quick-start-guides'  target='_blank'>Quick start guides</a> 
 - <a href = 'https://github.com/hhblaze/DBreeze/releases'  target='_blank'>Assemblies location</a> 
 - <a href='https://github.com/hhblaze/DBreeze/raw/master/Documentation/_DBreeze.Documentation.actual.pdf' target="_blank">Documentation (PDF, actual)</a>
-- <a href='https://docs.google.com/document/pub?id=1IFkXoX3Tc2zHNAQN9EmGSXZGbQabMrWmpmVxFsLxLsw' target="_blank">Documentation (HTML, actual)</a>
+- <a href='https://github.com/hhblaze/DBreeze/blob/master/Documentation/DBreeze%20NET.%20Human%20Documentation_hist.docx' target="_blank">Documentation (DOCX, actual)</a>
 - <a href = 'https://github.com/hhblaze/DBreeze/blob/master/Documentation/LLM/DBreeze_skill.md'  target='_blank'>DBreeze_skill.md (LLM Agents Documentation, markdown, actual)</a> 
 - <a href='https://github.com/hhblaze/DBreeze/blob/master/Documentation/benchmarks/DBreezeVsSQLite.md' target="_blank">Benchmark latest DBreeze .NET vs DBreeze Rust vs. SQLite</a>
 - <a href='https://docs.google.com/document/pub?id=1r1l940w4Z5p_6ntEkMTkjCWwbOQtJNr40Pq8wqI6g4o' target="_blank">Release notes</a>
@@ -63,7 +63,7 @@ Key features:
 - Rich set of conversion functions from/to between byte[] and other data types.
 - Nested / Fractal tables which can reside inside of master tables values.
 - Incremental backup/restore option.
-- Integrated text-search subsystem (full-text/partial).
+- Integrated text-search subsystem (full-text/partial), BM25, BM25F, Hybryd (BM25 + VectorSearch).
 - Integrated object database layer.
 - Fast multi-parameter search subsystem with powerful query possibilities.
 - Integrated Vector Database Layer / Similarity Search Engine / Clustering, based on HNSW Graphs and TurboQuant vectors compression.
