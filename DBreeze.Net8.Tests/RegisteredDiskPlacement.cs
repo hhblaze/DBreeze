@@ -79,6 +79,7 @@ internal sealed partial class VerifiedDiskPlacement
         {
             CheckAuxiliaryTable("_DBreezeResources", copy);
             CheckAuxiliaryTable("_DBreezeTextIndexer", copy);
+            CheckAuxiliaryTable("_DBreezeBM25Indexer", copy);
         }
 
         using var config = new DBreezeConfiguration { DBreezeDataFolderName = main };

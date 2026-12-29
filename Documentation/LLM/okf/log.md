@@ -1,5 +1,33 @@
 # DBreeze Knowledge Update Log
 
+## 2026-12-29
+
+- Added [Unicode1 and index initialization](text-bm25.md#tokenization-and-index-lifetime) with a shared Unicode table, separate setup and write examples and an application-defined tokenizer.
+
+- Repacked [DBreeze 1.150](release-1.150.md#framework-dependency-groups) with 18 explicit dependency groups, verified unchanged library files and refreshed the package SHA-256.
+
+- Prepared [DBreeze 1.150](release-1.150.md), updated the application skill and Word manual, and established one stable path for the three-engine disk benchmark.
+
+- Isolated [BM25 wake-ups](text-bm25.md#isolated-bm25-queue) from WABI, with one marker per table and no new participant in the transaction journal.
+
+- Recorded [BM25 downgrade risks](text-bm25.md#downgrade-risk-checked-on-29-december-2026), including the interval between the last indexed document and queue acknowledgement.
+
+- Compared [RandomKeySorter batch sizes](rks-batches.md) within one disk transaction against direct writes and insert-only prototypes.
+
+## 2026-12-28
+
+- Added [BM25SortBufferSize](text-bm25.md#sort-buffer-configuration) to the engine configuration. The default is 40 MiB per BM25 sorting buffer.
+
+- Added [deferred BM25 writes](text-bm25.md#deferred-writes), ordered scratch files, streaming publication, verification summaries and bounded reconstruction batches.
+
+- Measured [BM25 transaction and maintenance memory](bm25-memory.md) and tested a shorter lifetime for unpacked postings in a disposable build.
+
+- Reworked the unreleased [BM25 implementation](text-bm25.md) around reusable pages and transaction-local changes.
+
+- Measured [BM25 update and deletion costs](bm25-churn-audit.md), including paused readers and repeated changes before a single commit.
+
+- Added [transactional BM25 and hybrid retrieval](text-bm25.md), including manual indexing, file compatibility and concurrent reader checks.
+
 ## 2026-12-26
 
 - Documented [WABI document ID allocation](performance-1.149.md#wabi-document-ids), the writer's rightmost path and the [benchmark and compatibility checks](../../Audit/DBreeze_1.149_wabi_ids.md).

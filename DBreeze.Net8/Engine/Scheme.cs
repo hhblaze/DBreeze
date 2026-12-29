@@ -556,7 +556,7 @@ namespace DBreeze
                 WriteWindowsIds(Path.Combine(Engine.MainFolder, DBreezeResources.TableFileName),
                     result.AsSpan(1 + 3 * TableFileIdsSize, TableFileIdsSize));
             }
-            WriteWindowsTableDigest(result.AsSpan(1 + idBytes + extra), version >= 2);
+            WriteWindowsTableDigest(result.AsSpan(1 + idBytes + extra), version >= 2, version == 4);
             return result;
         }
 
@@ -566,7 +566,7 @@ namespace DBreeze
             var files = new PinnedFileSet();
             if (expected[0] == 4)
                 files.AuxiliaryIds = expected.AsMemory(1 + 2 * TableFileIdsSize, 2 * TableFileIdsSize);
-            WriteWindowsTableDigest(actual, withRollback, files);
+            WriteWindowsTableDigest(actual, withRollback, expected[0] == 4, files);
             if (!actual.SequenceEqual(expected.AsSpan(^SHA256.HashSizeInBytes)))
                 throw new InvalidDataException("The registered DBreeze table files differ from the approved Windows file set.");
             _pinnedWindowsFiles = files;
@@ -577,15 +577,54 @@ namespace DBreeze
         private sealed class PinnedFileSet : Dictionary<ulong, byte[]>
         {
             internal ReadOnlyMemory<byte> AuxiliaryIds;
+            internal byte[] BM25Ids;
         }
         private PinnedFileSet _pinnedWindowsFiles;
 
         private FileMode _queueMode = FileMode.OpenOrCreate;
         private FileMode _resourcesMode = FileMode.OpenOrCreate;
+        private FileMode _bm25Mode = FileMode.OpenOrCreate;
 
-        // A newly provisioned schema may have neither table. Once a member of
+        private static readonly byte[] BM25QueueKey = "@@@@BM25Indexer"u8.ToArray();
+
+        internal bool BM25QueueExists()
+        {
+            if (_bm25Mode == FileMode.Open) return true;
+            if (Engine.Configuration.Storage == DBreezeConfiguration.eStorage.RemoteInstance)
+                return !_placementKeyExcluded && LTrie.GetKey(BM25QueueKey, false, false).Exists;
+            if (Engine.Configuration.Storage != DBreezeConfiguration.eStorage.DISK) return false;
+            try
+            {
+                _ = File.GetAttributes(Path.Combine(Engine.MainFolder, TextSearch.TextDeferredIndexer.BM25FileName));
+                return true;
+            }
+            catch (FileNotFoundException) { return false; }
+        }
+
+        // RemoteInstance cannot test for a file without creating it. A local
+        // database may later be served remotely, so both writers register it.
+        internal void RegisterBM25Queue()
+        {
+            if (Engine.Configuration.Storage == DBreezeConfiguration.eStorage.MEMORY) return;
+            _sync_openTablesHolder.EnterWriteLock();
+            try
+            {
+                if (LTrie.GetKey(BM25QueueKey, false, false).Exists) return;
+                LTrie.Add(BM25QueueKey, [1]);
+                LTrie.Commit();
+            }
+            catch
+            {
+                Engine.DBisOperableReason = "BM25Indexer.Register";
+                Engine.DBisOperable = false;
+                throw;
+            }
+            finally { _sync_openTablesHolder.ExitWriteLock(); }
+        }
+
+        // A newly provisioned schema may have no auxiliary tables. Once a member of
         // a file set is present, never assemble a new set around the old files.
-        // Check both tables before the journal or the queue can be modified.
+        // Check every set before the journal or the queue can be modified.
         // A short queue marker is recoverable only if the journal commits
         // the queue. Pass its path to recovery for this open only.
         internal string PrepareRegisteredAuxiliaryTables()
@@ -593,6 +632,7 @@ namespace DBreeze
             string incompleteQueueMarker = null;
             _queueMode = Mode(TextSearch.TextDeferredIndexer.TableFileName);
             _resourcesMode = Mode(DBreezeResources.TableFileName);
+            _bm25Mode = Mode(TextSearch.TextDeferredIndexer.BM25FileName);
             return incompleteQueueMarker;
 
             FileMode Mode(string name)
@@ -602,7 +642,10 @@ namespace DBreeze
                 try { length = new FileInfo(file).Length; }
                 catch (FileNotFoundException)
                 {
-                    if (_pinnedWindowsFiles != null && !_pinnedWindowsFiles.AuxiliaryIds.IsEmpty ||
+                    bool pinned = _pinnedWindowsFiles != null &&
+                        (name == TextSearch.TextDeferredIndexer.BM25FileName
+                            ? _pinnedWindowsFiles.BM25Ids != null : !_pinnedWindowsFiles.AuxiliaryIds.IsEmpty);
+                    if (pinned ||
                         Present(file + ".rol") || Present(file + ".rhp"))
                         throw;
                     return FileMode.CreateNew;
@@ -613,8 +656,8 @@ namespace DBreeze
                 string marker = file + ".rhp";
                 if (new FileInfo(marker).Length is > 0 and < sizeof(long))
                 {
-                    // Resources never participate in a journal decision.
-                    if (name == DBreezeResources.TableFileName)
+                    // Only WABI participates in a journal decision.
+                    if (name != TextSearch.TextDeferredIndexer.TableFileName)
                         throw new InvalidDataException($"Incomplete DBreeze rollback marker: '{marker}'.");
                     incompleteQueueMarker = marker;
                 }
@@ -630,6 +673,13 @@ namespace DBreeze
 
         internal TrieSettings AuxiliarySettings(string name, out FileMode mode)
         {
+            if (name == TextSearch.TextDeferredIndexer.BM25FileName)
+            {
+                mode = _bm25Mode;
+                if (_pinnedWindowsFiles?.BM25Ids != null)
+                    return new FSR.RetainedSystemSettings { InternalTable = true, ExpectedIds = _pinnedWindowsFiles.BM25Ids };
+                return new TrieSettings { InternalTable = true };
+            }
             if (_pinnedWindowsFiles == null || _pinnedWindowsFiles.AuxiliaryIds.IsEmpty)
             {
                 mode = name == DBreezeResources.TableFileName ? _resourcesMode : _queueMode;
@@ -670,13 +720,25 @@ namespace DBreeze
             FSR.RequireWindowsIds(expected, actual);
         }
 
-        private void WriteWindowsTableDigest(Span<byte> destination, bool withRollback,
-            Dictionary<ulong, byte[]> opening = null)
+        private void WriteWindowsTableDigest(Span<byte> destination, bool withRollback, bool includeBM25,
+            PinnedFileSet opening = null)
         {
             _sync_openTablesHolder.EnterReadLock();
             try
             {
                 using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                // v4 retains its layout. Only databases with the optional
+                // queue extend the digest, before the ordered user entries.
+                if (includeBM25 && (_pinnedWindowsFiles?.BM25Ids != null || BM25QueueExists()))
+                {
+                    var queueIds = new byte[TableFileIdsSize];
+                    WriteWindowsIds(Path.Combine(Engine.MainFolder, TextSearch.TextDeferredIndexer.BM25FileName), queueIds);
+                    if (opening != null) opening.BM25Ids = queueIds;
+                    else if (_pinnedWindowsFiles?.BM25Ids != null)
+                        FSR.RequireWindowsIds(_pinnedWindowsFiles.BM25Ids, queueIds);
+                    digest.AppendData("_DBreezeBM25Indexer"u8);
+                    digest.AppendData(queueIds);
+                }
                 int idBytes = withRollback ? TableFileIdsSize : FSR.WindowsFileIdSize;
                 Span<byte> fields = stackalloc byte[sizeof(int) + sizeof(ulong) + idBytes];
                 // The schema trie provides stable byte order. Include the name
@@ -721,7 +783,7 @@ namespace DBreeze
             {
                 byte[] fullValue = row.GetFullValue(true);
                 LastFileNumber = fullValue.To_UInt64_BigEndian();
-                // Both metadata keys start with @@@@. A lone counter already
+                // All metadata keys start with @@@@. A lone counter already
                 // occupies that leaf. Don't fetch it again over RemoteInstance.
                 _placementKeyExcluded = LTrie.rn.ShareCachedLeaf(btKeyName, DiskPlacementRecord.Key);
             }

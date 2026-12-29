@@ -10,9 +10,17 @@ Compact production usage: [DBreeze skill](../DBreeze_skill.md).
 
 ## Development principles
 
+- [BM25 transaction and maintenance memory](bm25-memory.md) — draft lifetime, per-bucket packing and bounds on Verify results.
+
+- [Transactional BM25, BM25F and TextHybridRRFSearch](text-bm25.md) — [Unicode1 and setup](text-bm25.md#tokenization-and-index-lifetime), [deferred writes](text-bm25.md#deferred-writes), [isolated queue](text-bm25.md#isolated-bm25-queue), streaming page updates, verification, migration and reader lifetime.
+
 - [Development principles for DBreeze and DBreezeRust](engine-principles.md) — data safety, compatibility, concurrency, performance under load, memory use, and file growth.
 
 ## Performance
+
+- [RandomKeySorter within one transaction](rks-batches.md) — explicit flushing, memory, repeated keys and experimental alternatives.
+
+- [BM25 update and deletion audit](bm25-churn-audit.md) — posting churn, heap retention, file sizes after rollback and old graph generations.
 
 - [WABI document IDs in the 1.149 candidate](performance-1.149.md#wabi-document-ids) — writer path, fallback, [timings, allocations and file compatibility](../../Audit/DBreeze_1.149_wabi_ids.md).
 
@@ -21,6 +29,8 @@ Compact production usage: [DBreeze skill](../DBreeze_skill.md).
 - [1.149 read design and earlier measurements](performance-1.149.md) — mapped read budget, point reads and WABI. [Benchmark against DBreezeRust](../../Audit/DBreeze_1.149_vs_Rust.md) · [Interactive report](../../Audit/DBreeze_1.149_vs_Rust.html)
 
 ## Releases
+
+- [DBreeze 1.150](release-1.150.md) — package identities, ranked search, test coverage and the [current SQLite comparison](../../benchmarks/DBreezeVsSQLite.md).
 
 - [DBreeze 1.147.2026.1224](audit-1.147.md) — HNSW writer ownership after a search, diagnostics for existing graphs and compatibility with 1.146.
 

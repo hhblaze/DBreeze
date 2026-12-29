@@ -9,9 +9,9 @@
     <RootNamespace>DBreeze</RootNamespace>
     <ApplicationIcon />
     <Win32Resource />
-    <Version>1.149.2026.1227</Version>
-    <AssemblyVersion>1.149.2026.1227</AssemblyVersion>
-    <FileVersion>1.149.2026.1227</FileVersion>
+    <Version>1.150.2026.1229</Version>
+    <AssemblyVersion>1.150.2026.1229</AssemblyVersion>
+    <FileVersion>1.150.2026.1229</FileVersion>
     <Copyright>Copyright © dbreeze.tiesky.com / Alex Solovyov (hhblaze@gmail.com) / Ivars Sudmalis 2012</Copyright>
   </PropertyGroup>
 

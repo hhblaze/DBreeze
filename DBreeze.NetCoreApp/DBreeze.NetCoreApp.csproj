@@ -6,9 +6,9 @@
     <RootNamespace>DBreeze</RootNamespace>
     <SignAssembly>True</SignAssembly>
     <AssemblyOriginatorKeyFile>..\..\Keys\jahdrosigning.snk</AssemblyOriginatorKeyFile>
-    <Version>1.149.2026.1227</Version>
-    <FileVersion>1.149.2026.1227</FileVersion>
-    <AssemblyVersion>1.149.2026.1227</AssemblyVersion>
+    <Version>1.150.2026.1229</Version>
+    <FileVersion>1.150.2026.1229</FileVersion>
+    <AssemblyVersion>1.150.2026.1229</AssemblyVersion>
     <Copyright>Copyright © dbreeze.tiesky.com / Alex Solovyov (hhblaze@gmail.com) / Ivars Sudmalis 2012</Copyright>
   </PropertyGroup>
 

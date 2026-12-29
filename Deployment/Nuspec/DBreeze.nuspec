@@ -2,7 +2,7 @@
 <package >
   <metadata>
     <id>DBreeze</id>
-    <version>1.149.2026.1227</version>
+    <version>1.150.2026.1229</version>
     <title>DBreeze Database embedded ACID NoSql / Key Value / Object / Text Search / Multi-Parameter / Vector / ... for .NET</title>
 	<icon>images\Dbreeze.Logo.png</icon>
     <authors>Oleksiy Solovyov / Ivars Sudmalis</authors>
@@ -31,6 +31,7 @@
 - Integrated text-search subsystem (full-text/partial).
 - Integrated object database layer.
 - Fast multi-parameter search subsystem with powerful query possibilities.
+- Ranked full-text search with BM25 and BM25F, deferred indexing, and hybrid search with reciprocal rank fusion on .NET 8 and later.
 - Integrated Vector Database and vector similarity search engine (embedding vectors store/search).
 - Integrated binary and JSON serializer Biser.NET
 - High Availability, Redundancy and Fault Tolerance via Raft.NET
@@ -45,7 +46,26 @@ Made with C#</summary>
     <tags>DBreeze database text search data tree NoSQL .NET C# embedded key value ACID Liana trie</tags>
 	<language>es-US</language>
 	<readme>README.md</readme>
-	
+    <dependencies>
+      <group targetFramework="net6.0" />
+      <group targetFramework="net8.0" />
+      <group targetFramework="net11.0" />
+      <group targetFramework=".NETFramework3.5" />
+      <group targetFramework=".NETFramework4.0" />
+      <group targetFramework=".NETFramework4.5.2" />
+      <group targetFramework=".NETFramework4.6.1" />
+      <group targetFramework=".NETFramework4.6.2" />
+      <group targetFramework=".NETFramework4.7" />
+      <group targetFramework=".NETFramework4.7.2" />
+      <group targetFramework=".NETCoreApp1.0" />
+      <group targetFramework=".NETCoreApp1.1" />
+      <group targetFramework=".NETCoreApp2.0" />
+      <group targetFramework=".NETCoreApp3.1" />
+      <group targetFramework=".NETStandard1.6" />
+      <group targetFramework=".NETStandard2.0" />
+      <group targetFramework=".NETStandard2.1" />
+      <group targetFramework=".NETPortable0.0-Profile259" />
+    </dependencies>
   </metadata>
   <files>
 		<file src="Deployment\bin\NET6_0\DBreeze.dll" target="lib\net6.0" />

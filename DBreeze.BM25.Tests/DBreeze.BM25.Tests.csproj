@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(DBreezeTestFramework)' == ''">net8.0</TargetFramework>
+    <TargetFramework Condition="'$(DBreezeTestFramework)' != ''">$(DBreezeTestFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(DBreezeAssemblyReference)' == ''">
+    <ProjectReference Include="../DBreeze.Net8/DBreeze.Net8.csproj" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <ProjectReference Include="../DBreeze.Net11/DBreeze.Net11.csproj" Condition="'$(TargetFramework)' == 'net11.0'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(DBreezeAssemblyReference)' != ''">
+    <Reference Include="DBreeze" HintPath="$(DBreezeAssemblyReference)" Private="true" />
+  </ItemGroup>
+</Project>

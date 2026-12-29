@@ -25,6 +25,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="$(DBreezeSourceRoot)TextBM25\unicode1.bin" LogicalName="DBreeze.TextBM25.Unicode1" />
     <!-- Relative to DBreeze.Net8 in both projects. Other links below are relative to each project. -->
     <Compile Remove="$(DBreezeSourceRoot)Storage\Backup\Backup.cs" />
     <Compile Remove="$(DBreezeSourceRoot)Storage\Backup\BackupRestorer.cs" />

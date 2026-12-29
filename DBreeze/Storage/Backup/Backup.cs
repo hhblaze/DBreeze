@@ -172,6 +172,10 @@ namespace DBreeze.Storage
                         return UInt64.MaxValue - 3;
                     case "_DBreezeResources":
                         return UInt64.MaxValue - 4;
+#if DBREEZE_JOURNAL_STORAGE
+                    case "_DBreezeBM25Indexer":
+                        return UInt64.MaxValue - 5;
+#endif
                     default:
                         return Convert.ToUInt64(fileName);
                 }
@@ -195,6 +199,10 @@ namespace DBreeze.Storage
                         return "_DBreezeTextIndexer";
                     case (UInt64.MaxValue - 4):
                         return "_DBreezeResources";
+#if DBREEZE_JOURNAL_STORAGE
+                    case (UInt64.MaxValue - 5):
+                        return "_DBreezeBM25Indexer";
+#endif
                     default:
                         return filenumber.ToString();
                 }

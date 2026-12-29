@@ -8,6 +8,28 @@ namespace DBreeze
         private int _owners;
         private string _folder;
         private eStorage _storage;
+        private long _bm25SortBufferSize = 40L * 1024 * 1024;
+
+        /// <summary>
+        /// Estimated bytes per BM25 sort buffer before spilling to local disk.
+        /// Defaults to 40 MiB. No up-front allocation. Set before opening the engine.
+        /// MEMORY and remote tables never spill to local files.
+        /// </summary>
+        public long BM25SortBufferSize
+        {
+            get => _bm25SortBufferSize;
+            set
+            {
+                ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+                lock (_engineGate)
+                {
+                    if (_bm25SortBufferSize == value)
+                        return;
+                    EnsureUnbound(nameof(BM25SortBufferSize));
+                    _bm25SortBufferSize = value;
+                }
+            }
+        }
 
         /// <summary>
         /// Main database folder. Set it before engine initialization.

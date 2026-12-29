@@ -59,22 +59,5 @@ namespace Deployer2 {
                 resourceCulture = value;
             }
         }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to &lt;Configuration Condition=&quot; &apos;$(Configuration)&apos; == &apos;&apos; &quot;&gt;Debug&lt;/Configuration&gt;
-        ///&lt;Configuration Condition=&quot; &apos;$(Configuration)&apos; == &apos;&apos; &quot;&gt;Release&lt;/Configuration&gt;
-        ///&lt;TargetFrameworkVersion&gt;v4.5&lt;/TargetFrameworkVersion&gt;
-        ///&lt;TargetFrameworkVersion&gt;v3.5&lt;/TargetFrameworkVersion&gt;
-        ///&lt;TargetFrameworkVersion&gt;v4.0&lt;/TargetFrameworkVersion&gt;
-        ///&lt;DefineConstants&gt;TRACE;NET40&lt;/DefineConstants&gt;
-        ///&lt;DefineConstants&gt;TRACE;NET35&lt;/DefineConstants&gt;
-        ///&lt;DefineConstants&gt;TRACE;NET40;NETr40&lt;/DefineConstants&gt;
-        ///&lt;Reference Include=&quot;System.Web.Extension [rest of string was truncated]&quot;;.
-        /// </summary>
-        internal static string templ {
-            get {
-                return ResourceManager.GetString("templ", resourceCulture);
-            }
-        }
     }
 }

@@ -1,8 +1,8 @@
 # DBreeze for LLM Agents
 
-This standalone guide covers the latest DBreeze release on **.NET 8+**. It lists **79 public `Transaction` methods** (71 core and text methods plus 8 vector methods) and **6 public `Scheme` methods**.
+This standalone guide covers the latest DBreeze release on **.NET 8+**. It lists **97 public `Transaction` methods** (71 core and text methods, 8 vector methods and 18 ranked-search methods) and **6 public `Scheme` methods**.
 
-[engine initialization](#2-engine-initialization-and-lifetime) · [transaction rules](#3-transaction-lifetime-threading-and-locking) · [exact API index](#4-exact-public-transaction-api-79-methods) · [ordered bulk mutations](#55-ordered-bulk-insert-update-and-delete) · [Scheme](#6-scheme-api-6-methods) · [deep cloning](#84-deep-cloning-with-clonebyexpressiontree) · [text search](#9-text-search) · [vectors](#10-hnsw-vectors) · [high-load checklist](#12-high-load-checklist)
+[engine initialization](#2-engine-initialization-and-lifetime) · [transaction rules](#3-transaction-lifetime-threading-and-locking) · [exact API index](#4-exact-public-transaction-api-97-methods) · [ordered bulk mutations](#55-ordered-bulk-insert-update-and-delete) · [Scheme](#6-scheme-api-6-methods) · [deep cloning](#84-deep-cloning-with-clonebyexpressiontree) · [text search](#9-text-search) · [ranked search](#91-bm25-bm25f-and-hybrid-rrf) · [vectors](#10-hnsw-vectors) · [high-load checklist](#12-high-load-checklist)
 
 Common namespaces:
 
@@ -395,7 +395,7 @@ Advanced modifiers:
 
 Keep both defaults unless implementing a deliberate visibility algorithm.
 
-## 4. Exact Public `Transaction` API (79 Methods)
+## 4. Exact Public `Transaction` API (97 Methods)
 
 The count includes `Dispose`. Use the parameter names below for named arguments.
 
@@ -645,7 +645,32 @@ public IEnumerable<(long externalId, double distance)> VectorsSearchSimilar(
     bool ignoreDeleted = true);
 ```
 
-Public transaction state (not part of the 79-method count):
+### 4.12 Ranked text and hybrid search (18 methods)
+
+Import `DBreeze.TextBM25`. See [the complete transaction example](#91-bm25-bm25f-and-hybrid-rrf).
+
+```csharp
+public void TextBM25Create(string tableName, BM25Definition schema);
+public void TextBM25Insert(string tableName, BM25Document document);
+public void TextBM25Insert(string tableName, BM25Document document, bool deferredIndexing);
+public void TextBM25InsertBatch(string tableName, IEnumerable<BM25Document> documents);
+public void TextBM25InsertBatch(string tableName, IEnumerable<BM25Document> documents, bool deferredIndexing);
+public void TextBM25Remove(string tableName, long id);
+public void TextBM25Remove(string tableName, long id, bool deferredIndexing);
+public void TextBM25RemoveBatch(string tableName, IEnumerable<long> ids);
+public void TextBM25RemoveBatch(string tableName, IEnumerable<long> ids, bool deferredIndexing);
+public ulong TextBM25Pending(string tableName);
+public BM25Result TextBM25Search(string tableName, BM25Query query);
+public BM25Result TextVectorSearch(string tableName, BM25Query query);
+public BM25Result TextHybridRRFSearch(string tableName, BM25Query query);
+public BM25Stats TextBM25Stats(string tableName);
+public BM25Stats TextBM25Verify(string tableName);
+public BM25Verification TextBM25VerifySummary(string tableName);
+public void TextBM25Rebuild(string tableName, string graphTable = null);
+public int TextBM25Compact(string tableName);
+```
+
+Public transaction state (not part of the 97-method count):
 
 ```csharp
 public int ManagedThreadId;
@@ -1365,6 +1390,246 @@ An incomplete word reference, missing bitmap slot or unsupported WABI header rai
 `ignoreOnEmptyParameters` skips input without terms, including an empty composite. An unmatched term still counts. `ExternalDocumentIdStart` and `ExternalDocumentIdStop` are inclusive byte keys evaluated at enumeration. Descending returns newest additions first and takes the high key as start. Reversing the direction reverses the order of addition. `NoisyQuantity` caps dictionary words per prefix. If `SearchCriteriaIsNoisy` is set, create a fresh `TextSearchTable` with a larger limit for full results. A capped subset can change after index migration.
 
 Deferred indexing means commit completion is not a search-visibility barrier. Use `BackgroundTasksExternalNotifier` or an application-level readiness policy rather than arbitrary sleeps.
+
+### 9.1 BM25, BM25F and hybrid RRF
+
+Use a separate search table for each profile. Keep existing WABI indexes intact. Reference the DBreeze NuGet package on .NET 8 or later. Import DBreeze.TextBM25. The code uses C# 12 and implicit System, LINQ and collections imports.
+
+#### Create or validate an index at startup
+
+`TextBM25Create` establishes the definition. `TextBM25Insert` replaces one document. Each dedicated search table stores its own profile. One successful creation and commit is enough for the lifetime of that index. The engine can open before you decide to use search. Create during initialization, deployment or lazy setup before the first insert. Ordinary inserts and queries use the stored definition.
+
+```csharp
+using DBreeze;
+using DBreeze.TextBM25;
+
+using var db = new DBreezeEngine("notes-db");
+const string index = "notes-bm25";
+using (var setup = db.GetTransaction())
+{
+    setup.TextBM25Create(index, new BM25Definition());
+    setup.Commit();
+}
+```
+
+The default definition `new BM25Definition()` uses one field named `body` and the built-in analyzer. The explicit equivalent is `new BM25Definition { Analyzer = "Unicode1" }`.
+
+#### Write and search in ordinary transactions
+
+Run the following program after the setup program, in the same working directory. Opening the engine again demonstrates persistence. In a long-running application, keep the engine open and reuse it.
+
+```csharp
+using DBreeze;
+using DBreeze.TextBM25;
+
+using var db = new DBreezeEngine("notes-db");
+const string index = "notes-bm25";
+using (var tx = db.GetTransaction())
+{
+    tx.TextBM25Insert(index, new BM25Document
+    {
+        Id = 7, Text = new() { ["body"] = "Café in München" }
+    });
+    tx.Commit();
+}
+using var read = db.GetTransaction();
+var result = read.TextBM25Search(index,
+    new BM25Query { Text = "MÜNCHEN" });
+Console.WriteLine(result.Items.Single().Id); // 7
+```
+
+- Calling Create again with the same definition validates the existing index. It keeps documents, pending work and the index revision. Calling it once per application startup is convenient on disk, but optional. Avoid calling it in the write loop because validation still reserves the table for writing.
+- A disk index survives closing and reopening the engine. A new in-memory engine starts empty. Create the index again after discarding its table or starting a new in-memory database.
+- A first insert into an uninitialized index fails with IndexNotReady. Creating and inserting in one transaction is also valid when initial data and the profile must commit together. Rolling that transaction back leaves the index uninitialized.
+- A different field order, weight, analyzer or vector profile raises SchemaMismatch. Roll back the failed write. Use a fresh name and import from the original application rows to change a profile. Do not mix WABI, ordinary rows and ranked documents in one table.
+
+#### How Unicode1 creates searchable terms
+
+BM25 ranks documents by the terms they contain. A tokenizer turns a field or query into an ordered sequence of terms. For “pump seal pump”, the term pump occurs twice. Those repetitions affect term frequency and document length. The query uses the same analysis so that a word entered at search time can match an indexed term.
+
+Unicode1 is built in and selected by default. It requires no language pack, dictionary, plug-in or operating-system locale setting. Both engines use the same Unicode 17.0 character and case tables. The Python connector calls the Rust implementation. Supply BM25Document.Text and BM25Query.Text. Use `BM25.Tokenize` to inspect the exact output.
+
+```csharp
+string[] terms = BM25.Tokenize("MÜNCHEN Straße Café C‑02");
+Console.WriteLine(string.Join(" / ", terms));
+```
+
+A letter or a decimal digit starts a term. Combining marks stay with their base. A single dot, underscore or supported hyphen between groups stays inside a term. Other punctuation separates terms. There is no minimum word length beyond one base character.
+
+The analyzer uses canonical normalization (NFC), full locale-independent Unicode case folding and NFC again. It maps U+2010, U+2011, U+2013 and U+2212 to the ASCII hyphen. Canonically equivalent spellings match. Accents remain significant. In particular café and cafe are distinct, as are ё and е.
+
+| Input | Tokens in order |
+|---|---|
+| `MÜNCHEN Straße STRASSE` | `münchen, strasse, strasse` |
+| `français CAFÉ cafe` | `français, café, cafe` |
+| `Ёлка елка Київ` | `ёлка, елка, київ` |
+| `C‑02 v1.2 a_b A--3` | `c-02, v1.2, a_b, a, 3` |
+| `Σςσ ١٢٣ हिन्दी` | `σσσ, ١٢٣, हिन्दी` |
+| `東京 北京大学` | `東京, 北京大学` |
+
+Unicode1 recognizes characters across scripts. It does not infer a language, remove stop words, stem inflections or split compounds. Pump and pumps remain different terms. A continuous run such as 北京大学 stays one term. A query for 北京 alone does not match it. Use application tokens when word boundaries depend on a dictionary or a model.
+
+#### Supply a custom tokenizer
+
+Choose PretokenizedV1 to own the rules. Implement a function in the application and call it for both documents and queries. The application supplies arrays of complete, nonempty tokens. DBreeze preserves case, punctuation, order and repeated occurrences in documents. It does not call your function or store its code. Select `Analyzer = "PretokenizedV1"` when creating the table. Use BM25Document.Fields and BM25Query.Tokens. Omit the raw text inputs in this mode.
+
+The example splits on ASCII spaces, keeps C++ intact and splits one known Chinese compound using a small dictionary rule. Its document has four tokens, including C++ twice. The query requires both C++ and 北京. Lowercase c++ would be a different token.
+
+```csharp
+using DBreeze;
+using DBreeze.TextBM25;
+
+static string[] Terms(string text)
+{
+    var terms = new List<string>();
+    foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+    {
+        if (word == "北京大学") terms.AddRange(["北京", "大学"]);
+        else terms.Add(word);
+    }
+    return terms.ToArray();
+}
+
+using var db = new DBreezeEngine("notes-db");
+const string index = "courses-v1";
+using (var setup = db.GetTransaction())
+{
+    setup.TextBM25Create(index, new BM25Definition
+    {
+        Analyzer = "PretokenizedV1"
+    });
+    setup.Commit();
+}
+
+using (var tx = db.GetTransaction())
+{
+    tx.TextBM25Insert(index, new BM25Document
+    {
+        Id = 9, Fields = new() { ["body"] = Terms("C++ 北京大学 C++") }
+    });
+    tx.Commit();
+}
+using var read = db.GetTransaction();
+var hits = read.TextBM25Search(index, new BM25Query
+{
+    Tokens = Terms("C++ 北京"), All = true
+});
+Console.WriteLine(hits.Items.Single().Id); // 9
+```
+
+Use the same tokenizer and version in every writing or querying client. DBreeze can validate the stored mode, but cannot detect changes in an external dictionary. Version the table name and rebuild from source when your rules change. A maintenance rebuild only has the indexed tokens.
+
+#### Weight fields and combine text with vectors
+
+For BM25F set `Fields` in a stable order. `Weight` changes the contribution of a field before saturation. `B` controls length normalization (default 0.75), `K1` controls saturation (default 1.2). `Idf` defaults to `"Positive"`. Use `"Fts5Compat"` when you need that IDF convention.
+
+Use nonnegative `long` IDs and reserve all write tables before the first write. Each insert replaces the entire document, including metadata and coordinates. Ordinary inserts, edits and deletes do not automatically update the search table.
+
+The following C# program uses implicit System, LINQ and threading imports. Run in an empty directory. The titles table illustrates lookup by ID. Retain the complete source elsewhere if you need to reindex it.
+
+```csharp
+using DBreeze;
+using DBreeze.TextBM25;
+
+using var db = new DBreezeEngine("manuals-db");
+const string index = "manuals-bm25";
+var schema = new BM25Definition
+{
+    Fields = [new("title", 4), new("body")],
+    Metadata = new() { ["live"] = "Boolean" },
+    Dimension = 2,
+    Space = "demo"
+};
+
+using (var setup = db.GetTransaction())
+{
+    setup.TextBM25Create(index, schema);
+    setup.Commit();
+}
+
+static BM25Document Manual(long id, string title,
+    string body, bool live, double x, double y) => new()
+{
+    Id = id,
+    Text = new() { ["title"] = title, ["body"] = body },
+    Meta = new() { ["live"] = live },
+    Vector = [x, y],
+    Space = "demo"
+};
+
+BM25Document[] docs =
+[
+    Manual(101, "Pump seal", "Repair kit", true, 0.8, 0.6),
+    Manual(102, "Motor care", "Pump guide", true, 1, 0),
+    Manual(103, "Pump parts", "Pump draft", false, 1, 0)
+];
+using (var tx = db.GetTransaction())
+{
+    tx.SynchronizeTables("titles", index);
+    foreach (var doc in docs)
+        tx.Insert("titles", doc.Id, doc.Text["title"]);
+    tx.TextBM25InsertBatch(index, docs);
+    tx.Commit();
+}
+
+var q = new BM25Query
+{
+    Text = "pump",
+    Vector = [1, 0],
+    Space = "demo",
+    Filter = new() { Eq = new() { ["live"] = true } },
+    TextWeight = 2,
+    Explain = true,
+    Limit = 2
+};
+using (var tx = db.GetTransaction())
+{
+    var text = tx.TextBM25Search(index, q);
+    var vector = tx.TextVectorSearch(index, q);
+    var fused = tx.TextHybridRRFSearch(index, q);
+    foreach (var hit in fused.Items)
+    {
+        var row = tx.Select<long, string>("titles", hit.Id);
+        Console.WriteLine($"{hit.Id} {row.Value} {hit.Score:F6}");
+    }
+    if (text.Items[0].Id != 101 || vector.Items[0].Id != 102 ||
+        !fused.Items.Select(x => x.Id).SequenceEqual([101L, 102L]))
+        throw new Exception("Check fields, weights and filter");
+}
+
+using (var tx = db.GetTransaction())
+{
+    tx.SynchronizeTables("titles", index);
+    var edit = Manual(102, "Drive care", "Pump guide", true, 1, 0);
+    tx.Insert("titles", edit.Id, edit.Text["title"]);
+    tx.TextBM25Insert(index, edit, deferredIndexing: true);
+    tx.RemoveKey("titles", 103L);
+    tx.TextBM25Remove(index, 103, deferredIndexing: true);
+    tx.Commit();
+}
+if (!SpinWait.SpinUntil(() =>
+{
+    using var read = db.GetTransaction();
+    return read.TextBM25Pending(index) == 0;
+}, TimeSpan.FromSeconds(15)))
+    throw new TimeoutException("Index still has pending edits");
+
+using (var tx = db.GetTransaction())
+{
+    var totals = tx.TextBM25VerifySummary(index);
+    if (totals.Count != 2) throw new Exception("Wrong count");
+}
+```
+
+The filter excludes draft 103 before ranking. BM25F puts 101 first because the term occurs in its title. Exact cosine places 102 first. RRF adds `weight / (C + rank)` for each one-based channel rank, with zero contribution for a missing ID. Here 101 wins with `2/61 + 1/62`. The two windows default to 50, independent of the final `Limit` (10). `BM25.FuseRRF` also accepts external `RRFChannel` lists.
+
+- `Unicode1` accepts `Text` and query `Text`. Inspect terms with `BM25.Tokenize`. For `PretokenizedV1`, supply `Fields` and query `Tokens` using the same token policy. Repetitions matter. Set `All = true` to require all terms.
+- Declare metadata as `Keyword`, `Boolean` or `Int64`. Combine `Eq`, `OneOf`, `Exists` and integer `Ranges`. Use `new BM25Range(Min: 2020, Max: 2025)` for inclusive endpoints. Supply matching vector dimension and embedding space. Never compare unrelated models.
+- Check `Revision`, `Candidates`, `Approximate`, `Partial` and `Reason`. Inspect `Lexical` and `Vector` for hybrid results. Enable `Explain` only when needed. Pass a `CancellationToken` in `Cancellation`.
+- By default a successful commit publishes the index. With deferred writes the source can lead the index. The latest edit of an ID wins. Roll back failed writes. Release the writer before waiting, poll in new transactions with a deadline, and monitor `TextDefferedIndexingHasFailed`. A zero pending count can precede release of the name for maintenance.
+- To import a stable source, read at most 1,000 rows with `SelectForward`, then `SelectForwardStartFrom` with the last key excluded. Materialize values before closing the reader. Batch documents, commit, and advance the checkpoint only after success. Resume by ID. Pause concurrent writes or reconcile their changes and deletions before switching queries.
+- For an optional HNSW graph, reserve the index and a fresh empty graph table, call `TextBM25Rebuild(index, "manuals-graph")` and commit. Request `Hnsw = true`, adjust `CandidateBudget` (1,000), and keep `ExactFallback` enabled unless partial results are acceptable. For exact cosine use the default query.
+- `TextBM25VerifySummary` checks indexed records without returning the full vocabulary. `TextBM25Verify` also returns per-term document counts. `TextBM25Stats` reads statistics. Rebuild regenerates derived data from stored index documents. Reconcile source rows separately. Commit maintenance writes such as `TextBM25Compact`. Set `DBreezeConfiguration.BM25SortBufferSize` in bytes before opening. The 40 MiB default applies per sort buffer and local disk work can spill to temporary files. It is not a transaction memory cap.
 
 ## 10. HNSW Vectors
 

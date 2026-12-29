@@ -1151,6 +1151,13 @@
         <member name="M:DBreeze.Diagnostic.SpeedStatistic.PrintOut(System.Boolean)">
             <summary>Optionally stops and unregisters all sampled counters before output.</summary>
         </member>
+        <member name="P:DBreeze.DBreezeConfiguration.BM25SortBufferSize">
+            <summary>
+            Estimated bytes per BM25 sort buffer before spilling to local disk.
+            Defaults to 40 MiB. No up-front allocation. Set before opening the engine.
+            MEMORY and remote tables never spill to local files.
+            </summary>
+        </member>
         <member name="P:DBreeze.DBreezeConfiguration.DBreezeDataFolderName">
             <summary>
             Main database folder. Set it before engine initialization.
@@ -3373,6 +3380,33 @@
             data and only clear their rollback marker.
             </summary>
         </member>
+        <member name="T:DBreeze.TextBM25.BM25Field">
+            <summary>A field's weight is applied before saturation.</summary>
+        </member>
+        <member name="M:DBreeze.TextBM25.BM25Field.#ctor(System.String,System.Double,System.Double)">
+            <summary>A field's weight is applied before saturation.</summary>
+        </member>
+        <member name="T:DBreeze.TextBM25.BM25Definition">
+            <summary>Persisted schema. Use the same profile when reopening an index.</summary>
+        </member>
+        <member name="T:DBreeze.TextBM25.BM25Document">
+            <summary>Supply Text for TechRuEn1 or Fields for PretokenizedV1. Insert replaces the entire document.</summary>
+        </member>
+        <member name="T:DBreeze.TextBM25.BM25Query">
+            <summary>Channel windows are independent of the final result limit.</summary>
+        </member>
+        <member name="T:DBreeze.TextBM25.BM25Verification">
+            <summary>Verified index totals without a materialized vocabulary.</summary>
+        </member>
+        <member name="M:DBreeze.TextBM25.BM25Verification.#ctor(System.UInt64,System.UInt64,System.UInt64[],System.UInt64)">
+            <summary>Verified index totals without a materialized vocabulary.</summary>
+        </member>
+        <member name="T:DBreeze.TextBM25.BM25">
+            <summary>Portable analyzer and rank fusion, also usable on independent candidate lists.</summary>
+        </member>
+        <member name="M:DBreeze.TextBM25.BM25.FuseRRF(System.Collections.Generic.IEnumerable{DBreeze.TextBM25.RRFChannel},System.Collections.Generic.ISet{System.Int64},System.Int32,System.Int32)">
+            <summary>Fuse independent lists, applying eligibility and deduplication before the window.</summary>
+        </member>
         <member name="T:DBreeze.TextSearch.TextDeferredIndexer">
             <summary>
             Durable queue and single background worker for deferred text indexing.
@@ -5064,6 +5098,48 @@
             <param name="tableName">Name of the destination table.</param>
             <param name="newTableFullPath">An internal table name when sourceTableBelongsToEngine is true, otherwise a path outside this engine's registered table files.</param>
             <param name="sourceTableBelongsToEngine">True to use a temporary table of this engine.</param>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25Create(System.String,DBreeze.TextBM25.BM25Definition)">
+            <summary>Create or validate the profile of a dedicated BM25 table.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25Insert(System.String,DBreeze.TextBM25.BM25Document)">
+            <summary>Insert or fully replace a document, including its vector and metadata.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25Insert(System.String,DBreeze.TextBM25.BM25Document,System.Boolean)">
+            <summary>When deferred, publish the search changes on the background worker after commit.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25InsertBatch(System.String,System.Collections.Generic.IEnumerable{DBreeze.TextBM25.BM25Document})">
+            <summary>Validate the batch first. The last edit of an ID also selects its timing.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25Remove(System.String,System.Int64)">
+            <summary>Remove an indexed document if present.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25Pending(System.String)">
+            <summary>Number of distinct documents still awaiting background indexing.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25Stats(System.String)">
+            <summary>Read document count, total field lengths and document frequencies.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25Verify(System.String)">
+            <summary>Independently recompute live postings, lengths and document frequencies.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25VerifySummary(System.String)">
+            <summary>Run all checks without returning a dictionary of every term.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25Rebuild(System.String,System.String)">
+            <summary>Reconstruct postings at commit. Reserve the optional new graph name with the index.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25Compact(System.String)">
+            <summary>Mark retired pages that no remaining query can observe as immediately reusable.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextBM25Search(System.String,DBreeze.TextBM25.BM25Query)">
+            <summary>Rank a single consistent version using BM25 or BM25F.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextVectorSearch(System.String,DBreeze.TextBM25.BM25Query)">
+            <summary>Rank the indexed vectors using cosine similarity, optionally using the prepared graph.</summary>
+        </member>
+        <member name="M:DBreeze.Transactions.Transaction.TextHybridRRFSearch(System.String,DBreeze.TextBM25.BM25Query)">
+            <summary>Fuse independent lexical and vector windows at the same revision.</summary>
         </member>
         <member name="T:DBreeze.Transactions.Transaction.VectorTableParameters`1">
             <summary>

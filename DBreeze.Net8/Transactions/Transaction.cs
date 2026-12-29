@@ -111,6 +111,7 @@ namespace DBreeze.Transactions
             }
 
             ReadLifetime.Invalidate();
+            DiscardBM25();
             tsh?.ClearQueryBlock();
             Exception firstException = null;
 
@@ -603,6 +604,11 @@ namespace DBreeze.Transactions
         {
             EnsureTransactionOwner();
             _ownedSorter.Flush();
+            if (bm25 != null)
+            {
+                try { PrepareBM25(); }
+                catch { Rollback(); throw; }
+            }
             
 
             //Vector HNSW layer is forced to be flushed
@@ -613,6 +619,13 @@ namespace DBreeze.Transactions
 
             tsh?.BeforeCommit();
 
+            if (bm25Wake != null)
+            {
+                // Arm before the first participant can commit. The worker must
+                // acquire the same writer reservation before reading the index.
+                _transactionUnit.TransactionsCoordinator._engine.DeferredIndexer.ArmBM25(bm25Wake);
+                bm25Wake = null;
+            }
             this._transactionUnit.TransactionsCoordinator.Commit(_transactionUnit);
 
             tsh?.AfterCommit();
@@ -621,6 +634,8 @@ namespace DBreeze.Transactions
 
         internal void DiscardRolledBackIndexes()
         {
+            DiscardBM25();
+            bm25Wake = null;
             // The roots were restored. Neither pending work nor cached graph
             // objects (including entry points) belong to the restored tables.
             tsh?.ClearQueryBlock();
@@ -2956,6 +2971,8 @@ namespace DBreeze.Transactions
 
         private void RequireIndexMaintenanceReady(string name)
         {
+            if (bm25 != null && name != null && (bm25.ContainsKey(name) || bm25.Values.Any(d => d.Graph == name)))
+                throw new InvalidOperationException("Commit or roll back BM25 edits before changing table: " + name);
 #if NET6FUNC || NET472
             _vectorTransactionHandler?.EnsureUsable();
 #endif

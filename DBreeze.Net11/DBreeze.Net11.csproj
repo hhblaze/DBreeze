@@ -2,9 +2,9 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <DBreezeSourceRoot>..\DBreeze.Net8\</DBreezeSourceRoot>
-    <Version>1.149.2026.1227</Version>
-    <FileVersion>1.149.2026.1227</FileVersion>
-    <AssemblyVersion>1.149.2026.1227</AssemblyVersion>
+    <Version>1.150.2026.1229</Version>
+    <FileVersion>1.150.2026.1229</FileVersion>
+    <AssemblyVersion>1.150.2026.1229</AssemblyVersion>
   </PropertyGroup>
 
   <ItemGroup>

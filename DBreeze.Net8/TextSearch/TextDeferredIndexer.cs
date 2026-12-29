@@ -19,7 +19,7 @@ namespace DBreeze.TextSearch
     /// <summary>
     /// Durable queue and single background worker for deferred text indexing.
     /// </summary>
-    internal class TextDeferredIndexer : IDisposable
+    internal partial class TextDeferredIndexer : IDisposable
     {
         internal const string TableFileName = "_DBreezeTextIndexer";
         private const int MaximalTextTasksPerRound = 10;
@@ -47,6 +47,8 @@ namespace DBreeze.TextSearch
             {
                 if (_unreadableTextRow != null)
                     throw new InvalidOperationException("Cannot verify WABI queue for table: " + table, _unreadableTextRow);
+                if (_pendingBM25.Contains(table) || _invalidBM25Names.Contains(table))
+                    throw new InvalidOperationException("Deferred BM25 indexing is pending for table: " + table);
                 if (_pendingText.ContainsKey(table))
                     throw new InvalidOperationException("Deferred WABI indexing is pending for table: " + table +
                         ". Retry maintenance after indexing completes.");
@@ -107,9 +109,11 @@ namespace DBreeze.TextSearch
                 }
 
                 _recoveredThrough = _sequence = ReadInitialSequence();
+                LoadBM25Queue();
             }
             catch
             {
+                try { _bm25Queue?.Dispose(); } catch { }
                 try { _lTrie?.Dispose(); } catch { }
                 _lTrie = null;
                 throw;
@@ -163,8 +167,9 @@ namespace DBreeze.TextSearch
             {
                 lock (_sync)
                 {
-                    _lTrie?.Dispose();
-                    _lTrie = null;
+                    try { _bm25Queue?.Dispose(); }
+                    finally { _lTrie?.Dispose(); }
+                    _lTrie = _bm25Queue = null;
                 }
             }
         }
@@ -301,55 +306,87 @@ namespace DBreeze.TextSearch
         private void Indexer()
         {
             var batch = new WorkBatch();
-
+            HashSet<string> parked = null;
+            if (_invalidBM25Row != null)
+                _engine.BackgroundNotify("TextDefferedIndexingHasFailed", _invalidBM25Row);
+            bool textFailed = false;
             while (!IsStopping)
             {
-                lock (_sync)
+                bool worked = false;
+                if (!textFailed)
                 {
-                    if (IsStopping)
-                        return;
-
-                    batch.Clear();
-                    ReadNextBatch(batch);
-                }
-
-                if (batch.Kind == WorkKind.None || IsStopping)
-                    return;
-
-                if (batch.Kind == WorkKind.Vector)
-                    ProcessVectorBatch(batch);
-                else
-                {
-                    DurabilityTestHooks.Hit("wabi.batch-read");
-                    try { ProcessTextBatch(batch); }
-                    catch (UnboundTaskException ex)
+                    try { worked = ProcessNextTextBatch(batch); }
+                    catch (Exception ex) when (!IsStopping && ex is not OutOfMemoryException)
                     {
-                        // Retry a mixed batch one row at a time. Leave the entire
-                        // unmatched row intact, including any other names in it.
-                        // The cursor is local to this run, never persisted.
-                        if (batch.Keys.Count == 1)
-                        {
-                            batch.ParkedThrough = batch.Keys[0];
-                            _engine.BackgroundNotify("TextDefferedIndexingHasFailed", ex);
-                        }
-                        batch.Isolate = batch.Keys.Count > 1;
-                        continue;
+                        textFailed = true;
+                        _engine.BackgroundNotify("TextDefferedIndexingHasFailed", ex);
                     }
                 }
-
-                if (IsStopping)
-                    return;
-
-                lock (_sync)
+                if (IsStopping) return;
+                string name = NextBM25(parked);
+                if (name == null)
                 {
-                    if (IsStopping)
-                        return;
-
-                    RemoveProcessedRows(batch.Keys);
-                    if (batch.Kind == WorkKind.Text)
-                        ReleaseProcessedText(batch);
+                    if (!worked) return;
+                    continue;
+                }
+                try { ProcessBM25Batch(name); }
+                catch (Exception ex) when (!IsStopping && ex is not OutOfMemoryException)
+                {
+                    // A broken table must not block WABI or another BM25 index.
+                    (parked ??= new(StringComparer.Ordinal)).Add(name);
+                    _engine.BackgroundNotify("TextDefferedIndexingHasFailed", ex);
                 }
             }
+        }
+
+        private bool ProcessNextTextBatch(WorkBatch batch)
+        {
+            lock (_sync)
+            {
+                if (IsStopping || _lTrie.Count(true) == 0)
+                    return false;
+
+                batch.Clear();
+                ReadNextBatch(batch);
+            }
+
+            if (batch.Kind == WorkKind.None || IsStopping)
+                return false;
+
+            if (batch.Kind == WorkKind.Vector)
+                ProcessVectorBatch(batch);
+            else
+            {
+                DurabilityTestHooks.Hit("wabi.batch-read");
+                try { ProcessTextBatch(batch); }
+                catch (UnboundTaskException ex)
+                {
+                    // Retry a mixed batch one row at a time. Leave the entire
+                    // unmatched row intact, including any other names in it.
+                    // The cursor is local to this run, never persisted.
+                    if (batch.Keys.Count == 1)
+                    {
+                        batch.ParkedThrough = batch.Keys[0];
+                        _engine.BackgroundNotify("TextDefferedIndexingHasFailed", ex);
+                    }
+                    batch.Isolate = batch.Keys.Count > 1;
+                    return true;
+                }
+            }
+
+            if (IsStopping)
+                return false;
+
+            lock (_sync)
+            {
+                if (IsStopping)
+                    return false;
+
+                RemoveProcessedRows(batch.Keys);
+                if (batch.Kind == WorkKind.Text)
+                    ReleaseProcessedText(batch);
+            }
+            return true;
         }
 
         private void ReadNextBatch(WorkBatch batch)
@@ -560,7 +597,7 @@ namespace DBreeze.TextSearch
             ReadOnlySpan<byte> sequenceBytes;
             if (key != null && key.Length == 8)
             {
-                sequenceBytes = key;
+                sequenceBytes = key.AsSpan(0, 8);
             }
             else if (key != null && key.Length == 10 && key[0] == 0 && key[1] == 0)
             {
@@ -579,7 +616,7 @@ namespace DBreeze.TextSearch
 
         private bool HasPendingRows()
         {
-            return _lTrie != null && _lTrie.Count(true) != 0;
+            return _invalidBM25Row != null || _bm25Ready.Count != 0 || (_lTrie != null && _lTrie.Count(true) != 0);
         }
 
         private void ThrowIfNotAcceptingWork()
