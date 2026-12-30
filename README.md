@@ -17,11 +17,9 @@ multi-threaded, transactional and ACID-compliant data management system for
 .NET5> / .NET Framework 3.5> / Xamarin MONO Android iOS / .NET Core 1.0> / .NET Standard 1.6>  / Universal Windows Platform / .NET Portable / UNITY 
 / [CoreRT](https://github.com/dotnet/corert) 
 
-[DBreeze for Rust](https://github.com/hhblaze/DBreezeRust) / [DBreeze for Python](https://pypi.org/project/dbreeze/)
-
-For ranked search, call `TextBM25Create` once per dedicated index and commit. An identical startup call validates existing data without reindexing. Ordinary updates use `TextBM25Insert`. The built-in `Unicode1` tokenizer handles raw text. Choose `PretokenizedV1` to supply tokens from your own analyzer on writes and queries. See the [startup, insertion and custom tokenizer examples](Documentation/LLM/DBreeze_skill.md#91-bm25-bm25f-and-hybrid-rrf).
-
 ...for servers, desktops, mobiles and internet-of-things... Made with C# 
+
+[DBreeze for Rust](https://github.com/hhblaze/DBreezeRust) / [DBreeze for Python](https://pypi.org/project/dbreeze/)
 
 - It's free software for those who believe it should be free.
 - It has been used in our own production environment since June 2012.
